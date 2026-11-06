@@ -34,11 +34,14 @@ export function cancelReservationApi(id) {
 
 /**
  * 审核预约
+ * @param {Number} id 预约 id
+ * @param {Number} status 1-通过 / 2-拒绝
+ * @param {String|null} reason 拒绝原因；通过时传 null
  */
-export function auditReservationApi(id, status) {
+export function auditReservationApi(id, status, reason = null) {
   return request({
     url: `/api/reservation/${id}/audit`,
     method: 'put',
-    data: { status }
+    data: { status, reason }
   })
 }
