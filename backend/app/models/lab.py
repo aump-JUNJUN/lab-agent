@@ -21,3 +21,9 @@ class Lab(Base):
     status: Mapped[int] = mapped_column(
         Integer, comment="状态, 0-关闭，1-开放", default=1
     )
+    type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="shared",
+        comment="占用类型：shared-共享，exclusive-独占",
+    )

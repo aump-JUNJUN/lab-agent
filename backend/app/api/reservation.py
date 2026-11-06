@@ -19,6 +19,7 @@ def get_reservation_page_list(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """分页查询预约。登录用户可调用；普通用户只能看到自己的记录"""
     res = reservation_service.get_reservation_page_list(
         db, current_user, page, page_size, status
     )
@@ -31,6 +32,7 @@ def create_reservation(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """提交一条预约。登录用户可调用"""
     reservation_service.create_reservation(db, current_user, data)
     return Response.success()
 
@@ -41,6 +43,7 @@ def cancel_reservation(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """取消指定预约。登录用户可调用，只能取消自己的记录"""
     reservation_service.cancel_reservation(db, current_user, reservation_id)
     return Response.success()
 
@@ -52,5 +55,6 @@ def audit_reservation(
     current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
+    """审核指定预约，通过或拒绝。仅管理员可调用"""
     reservation_service.audit_reservation(db, reservation_id, data.status)
     return Response.success()

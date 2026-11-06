@@ -9,7 +9,7 @@ from app.config import UPLOAD_DIR
 from app.models.user import User
 from app.models.lab import Lab
 from app.models.equipment import Equipment
-from app.models.reservation import Reservation
+from app.models.reservation import Reservation, ReservationItem
 from app.database import Base, engine
 from app.api import api
 from starlette.middleware.cors import CORSMiddleware
