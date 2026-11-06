@@ -8,17 +8,19 @@
       </template>
       <div style="margin-bottom: 10px">
         <el-select
-          placeholder="请选择状态"
           v-model="params.status"
+          placeholder="请选择状态"
           style="width: 200px; margin-right: 8px"
           clearable
           @change="handleSearch"
           @clear="handleSearch"
         >
-          <el-option :value="0" label="待审核" />
-          <el-option :value="1" label="已通过" />
-          <el-option :value="2" label="已拒绝" />
-          <el-option :value="3" label="已取消" />
+          <el-option
+            v-for="opt in STATUS_OPTIONS"
+            :key="opt.value"
+            :value="opt.value"
+            :label="opt.label"
+          />
         </el-select>
         <el-button type="primary" @click="handleSearch">查询</el-button>
       </div>
@@ -29,31 +31,39 @@
         v-loading="loading"
       >
         <el-table-column prop="lab_name" label="实验室" />
-        <el-table-column label="预约类型">
+        <el-table-column label="用途">
           <template #default="{ row }">
-            <el-tag :type="row.type === '实验室' ? 'success' : 'primary'">{{ row.type }}</el-tag>
+            {{ purposeText(row.purpose) }}
           </template>
         </el-table-column>
-        <el-table-column label="设备">
+        <el-table-column prop="people_count" label="人数" />
+        <el-table-column label="设备" show-overflow-tooltip>
           <template #default="{ row }">
-            {{ row.equipment_name || '-' }}
+            {{ formatEquipmentItems(row.items) }}
           </template>
         </el-table-column>
         <el-table-column prop="date" label="日期" />
-        <el-table-column label="预约时段">
+        <el-table-column label="时段">
           <template #default="{ row }"> {{ row.start_time }} - {{ row.end_time }} </template>
         </el-table-column>
-        <el-table-column prop="remark" label="备注" />
-        <el-table-column label="预约状态" width="100">
+        <el-table-column prop="remark" label="备注" show-overflow-tooltip />
+        <el-table-column label="状态" width="150">
           <template #default="{ row }">
-            <el-tag :type="statusType(row.status)">{{ statusText(row.status) }}</el-tag>
+            <el-tag :type="statusTagType(row.status)">{{ statusText(row.status) }}</el-tag>
+            <el-tooltip
+              v-if="row.status === 2 && row.reason"
+              :content="row.reason"
+              placement="top"
+            >
+              <div class="reason-ellipsis">{{ row.reason }}</div>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="100">
           <template #default="{ row }">
-            <el-button v-if="row.status === 0" type="danger" text bg @click="handleCancel(row)"
-              >取消</el-button
-            >
+            <el-button v-if="row.status === 0" type="danger" text bg @click="handleCancel(row)">
+              取消
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -74,14 +84,11 @@
 
 <script setup>
 import { cancelReservationApi, getReservationPageList } from '@/api/reservation'
+import { STATUS_OPTIONS, purposeText, statusTagType, statusText } from '@/utils/constants'
+import { formatEquipmentItems } from '@/utils/format'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
-const statusType = (status) => {
-  return { 0: 'warning', 1: 'success', 2: 'danger', 3: 'info' }[status] || '-'
-}
-const statusText = (status) => {
-  return { 0: '待审核', 1: '已通过', 2: '已拒绝', 3: '已取消' }[status] || '-'
-}
+
 const loading = ref(false)
 const tableData = ref([])
 const params = reactive({
@@ -105,15 +112,17 @@ const load = async () => {
 }
 
 const handleCancel = (row) => {
-  ElMessageBox.confirm(`确认取消 [${row.lab_name}] 的预约？`, '确认取消', { type: 'warning' }).then(
-    async () => {
+  ElMessageBox.confirm(`确认取消 [${row.lab_name}] 的申请？`, '确认取消', {
+    type: 'warning'
+  })
+    .then(async () => {
       const res = await cancelReservationApi(row.id)
       if (res.code === 200) {
-        ElMessage.success('取消预约成功')
+        ElMessage.success('取消申请成功')
         load()
       }
-    }
-  )
+    })
+    .catch(() => {})
 }
 
 const handleSearch = () => {
@@ -125,3 +134,16 @@ onMounted(() => {
   load()
 })
 </script>
+
+<style scoped>
+.reason-ellipsis {
+  margin-top: 4px;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #f56c6c;
+  cursor: default;
+}
+</style>

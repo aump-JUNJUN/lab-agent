@@ -3,22 +3,24 @@
     <el-card>
       <template #header>
         <div style="font-size: 16px; font-weight: bold">
-          <span>我的预约记录</span>
+          <span>预约审核</span>
         </div>
       </template>
       <div style="margin-bottom: 10px">
         <el-select
-          placeholder="请选择状态"
           v-model="params.status"
+          placeholder="请选择状态"
           style="width: 200px; margin-right: 8px"
           clearable
           @change="handleSearch"
           @clear="handleSearch"
         >
-          <el-option :value="0" label="待审核" />
-          <el-option :value="1" label="已通过" />
-          <el-option :value="2" label="已拒绝" />
-          <el-option :value="3" label="已取消" />
+          <el-option
+            v-for="opt in STATUS_OPTIONS"
+            :key="opt.value"
+            :value="opt.value"
+            :label="opt.label"
+          />
         </el-select>
         <el-button type="primary" @click="handleSearch">查询</el-button>
       </div>
@@ -28,33 +30,52 @@
         style="width: 100%"
         v-loading="loading"
       >
-        <el-table-column prop="lab_name" label="实验室" />
-        <el-table-column label="预约类型">
+        <el-table-column type="expand" width="40">
           <template #default="{ row }">
-            <el-tag :type="row.type === '实验室' ? 'success' : 'primary'">{{ row.type }}</el-tag>
+            <div class="detail-panel">
+              <div><span class="label">课程/课题：</span>{{ row.course || '-' }}</div>
+              <div><span class="label">设备明细：</span>{{ formatEquipmentItems(row.items) }}</div>
+              <div><span class="label">备注：</span>{{ row.remark || '-' }}</div>
+              <div v-if="row.status === 2">
+                <span class="label">拒绝原因：</span>{{ row.reason || '-' }}
+              </div>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="设备">
+        <el-table-column prop="user_name" label="预约人" width="90" />
+        <el-table-column prop="lab_name" label="实验室" width="130" />
+        <el-table-column label="用途" width="90">
           <template #default="{ row }">
-            {{ row.equipment_name || '-' }}
+            {{ purposeText(row.purpose) }}
           </template>
         </el-table-column>
-        <el-table-column prop="date" label="日期" />
-        <el-table-column label="预约时段">
+        <el-table-column prop="people_count" label="人数" width="70" />
+        <el-table-column prop="date" label="日期" width="110" />
+        <el-table-column label="时段" width="130">
           <template #default="{ row }"> {{ row.start_time }} - {{ row.end_time }} </template>
         </el-table-column>
-        <el-table-column prop="remark" label="备注" />
-        <el-table-column prop="user_name" label="预约人" width="100" />
-        <el-table-column label="预约状态" width="100">
+        <el-table-column label="剩余空位" width="100">
           <template #default="{ row }">
-            <el-tag :type="statusType(row.status)">{{ statusText(row.status) }}</el-tag>
+            <el-tag
+              v-if="row.remaining_seats !== null && row.remaining_seats !== undefined"
+              :type="row.remaining_seats > 0 ? 'success' : 'danger'"
+              size="small"
+            >
+              剩余 {{ row.remaining_seats }} 座
+            </el-tag>
+            <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="180">
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag :type="statusTagType(row.status)">{{ statusText(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="160">
           <template #default="{ row }">
             <template v-if="row.status === 0">
-              <el-button type="success" text bg @click="handleAudit(row, 1)">通过</el-button>
-              <el-button type="danger" text bg @click="handleAudit(row, 2)">拒绝</el-button>
+              <el-button type="success" text bg @click="handleApprove(row)">通过</el-button>
+              <el-button type="danger" text bg @click="handleReject(row)">拒绝</el-button>
             </template>
           </template>
         </el-table-column>
@@ -76,14 +97,11 @@
 
 <script setup>
 import { auditReservationApi, getReservationPageList } from '@/api/reservation'
+import { STATUS_OPTIONS, purposeText, statusTagType, statusText } from '@/utils/constants'
+import { formatEquipmentItems } from '@/utils/format'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
-const statusType = (status) => {
-  return { 0: 'warning', 1: 'success', 2: 'danger', 3: 'info' }[status] || '-'
-}
-const statusText = (status) => {
-  return { 0: '待审核', 1: '已通过', 2: '已拒绝', 3: '已取消' }[status] || '-'
-}
+
 const loading = ref(false)
 const tableData = ref([])
 const params = reactive({
@@ -106,17 +124,42 @@ const load = async () => {
   }
 }
 
-const handleAudit = (row, status) => {
-  const action = status === 1 ? '通过' : '拒绝'
-  ElMessageBox.confirm(`${action} [${row.user_name}] 的预约？`, '审核', { type: 'warning' }).then(
-    async () => {
-      const res = await auditReservationApi(row.id, status)
+const handleApprove = (row) => {
+  ElMessageBox.confirm(`通过 [${row.user_name}] 的申请？`, '审核', {
+    type: 'warning'
+  })
+    .then(async () => {
+      const res = await auditReservationApi(row.id, 1)
       if (res.code === 200) {
-        ElMessage.success(`审核${action}`)
+        ElMessage.success('审核通过')
         load()
       }
-    }
-  )
+    })
+    .catch(() => {})
+}
+
+const handleReject = (row) => {
+  ElMessageBox.prompt(`拒绝 [${row.user_name}] 的申请，请填写原因`, '拒绝申请', {
+    inputType: 'textarea',
+    inputPlaceholder: '请输入拒绝原因（必填，最多 255 字）',
+    inputValidator: (value) => {
+      const reason = (value || '').trim()
+      if (!reason) return '拒绝必须填写原因'
+      if (reason.length > 255) return '原因不能超过 255 字'
+      return true
+    },
+    confirmButtonText: '确认拒绝',
+    cancelButtonText: '取消',
+    type: 'warning'
+  })
+    .then(async ({ value }) => {
+      const res = await auditReservationApi(row.id, 2, value.trim())
+      if (res.code === 200) {
+        ElMessage.success('已拒绝')
+        load()
+      }
+    })
+    .catch(() => {})
 }
 
 const handleSearch = () => {
@@ -128,3 +171,15 @@ onMounted(() => {
   load()
 })
 </script>
+
+<style scoped>
+.detail-panel {
+  padding: 4px 16px 4px 56px;
+  line-height: 26px;
+  font-size: 13px;
+  color: #606266;
+}
+.detail-panel .label {
+  color: #909399;
+}
+</style>
