@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 本机环境配置（含真实 API Key / JWT 密钥）
+backend/.env
+
+# 运行时数据
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/data/chroma/
+
+# 日志
+*.log
+
+# IDE / 系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
