@@ -1,0 +1,158 @@
+import sys
+import types
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+config = types.ModuleType("app.config")
+config.settings = SimpleNamespace(
+    DATABASE_URL="sqlite://",
+    JWT_SECRET_KEY="phase1-tests-only-32-characters-xx",
+    JWT_EXPIRE_HOURS=1,
+    JWT_ALGORITHM="HS256",
+    LLM_API_KEY="unused",
+    LLM_MODEL="mock-model",
+    LLM_BASE_URL="http://127.0.0.1/unused",
+)
+sys.modules["app.config"] = config
+
+kb = types.ModuleType("app.services.kb_service")
+kb.search = lambda **kwargs: ""
+sys.modules["app.services.kb_service"] = kb
+
+from app.database import Base, SessionLocal, engine
+from app.models.equipment import Equipment
+from app.models.lab import Lab
+from app.models.user import User
+from app.schemas.reservation import ReservationCreateRequest
+
+
+@pytest.fixture
+def db():
+    Base.metadata.create_all(engine)
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+        Base.metadata.drop_all(engine)
+
+
+@pytest.fixture
+def frozen_now(monkeypatch):
+    import app.services.reservation_service as reservation_service
+
+    real = datetime
+
+    class FrozenDateTime(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 6, 1, 12, 0)
+
+    monkeypatch.setattr(reservation_service, "datetime", FrozenDateTime)
+    return real(2026, 6, 1, 12, 0)
+
+
+@pytest.fixture
+def student(db):
+    user = User(
+        username="student",
+        password="unused",
+        name="student",
+        role="student",
+        status=1,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@pytest.fixture
+def admin(db):
+    user = User(
+        username="admin",
+        password="unused",
+        name="admin",
+        role="admin",
+        status=1,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@pytest.fixture
+def shared_lab(db):
+    lab = Lab(
+        name="共享实验室",
+        capacity=20,
+        open_time="08:00",
+        close_time="18:00",
+        status=1,
+        type="shared",
+    )
+    db.add(lab)
+    db.commit()
+    db.refresh(lab)
+    return lab
+
+
+@pytest.fixture
+def exclusive_lab(db):
+    lab = Lab(
+        name="独占实验室",
+        capacity=20,
+        open_time="08:00",
+        close_time="18:00",
+        status=1,
+        type="exclusive",
+    )
+    db.add(lab)
+    db.commit()
+    db.refresh(lab)
+    return lab
+
+
+@pytest.fixture
+def make_equipment(db):
+    def _make(lab, name="示波器", quantity=1, status=1):
+        item = Equipment(
+            lab_id=lab.id, name=name, quantity=quantity, status=status
+        )
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+        return item
+
+    return _make
+
+
+@pytest.fixture
+def equipment(make_equipment, shared_lab):
+    return make_equipment(shared_lab, name="示波器", quantity=3)
+
+
+@pytest.fixture
+def make_request(shared_lab):
+    def _make(**overrides):
+        payload = {
+            "lab_id": shared_lab.id,
+            "date": "2099-01-01",
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "purpose": "personal",
+            "people_count": 1,
+            "items": [],
+        }
+        payload.update(overrides)
+        return ReservationCreateRequest(**payload)
+
+    return _make
