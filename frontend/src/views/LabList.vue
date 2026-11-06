@@ -82,11 +82,7 @@
       </div>
     </el-card>
 
-    <reserve-dialog
-      v-model:visible="reserveVisible"
-      :lab-id="currentLab?.id"
-      :lab-name="currentLab?.name"
-    ></reserve-dialog>
+    <reserve-dialog v-model:visible="reserveVisible" :lab="currentLab" />
   </div>
 </template>
 
