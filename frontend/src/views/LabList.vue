@@ -40,6 +40,13 @@
               ></div>
               <div style="font-size: 16px; font-weight: bold; margin-top: 10px">
                 {{ item.name }}
+                <el-tag
+                  size="small"
+                  :type="LAB_TYPE_TAG_TYPE[item.type] || 'info'"
+                  style="margin-left: 6px"
+                >
+                  {{ labTypeText(item.type) }}
+                </el-tag>
               </div>
               <div style="font-size: 13px; margin-top: 8px; color: #666">
                 位置：{{ item.location || '-' }}
@@ -54,9 +61,9 @@
               </div>
               <div style="margin-top: 12px; display: flex; gap: 8px">
                 <el-button style="flex: 1" @click="handleViewEquipment(item)">查看设备</el-button>
-                <el-button style="flex: 1" type="primary" @click="handleReserve(item)"
-                  >预约</el-button
-                >
+                <el-button style="flex: 1" type="primary" @click="handleReserve(item)">
+                  {{ item.type === 'exclusive' ? '预约实验室' : '预约座位' }}
+                </el-button>
               </div>
             </el-card>
           </el-col>
@@ -86,6 +93,7 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import { getLabPageList } from '@/api/lab'
+import { LAB_TYPE_TAG_TYPE, labTypeText } from '@/utils/constants'
 import { Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import router from '@/router'

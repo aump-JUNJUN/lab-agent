@@ -41,6 +41,13 @@
         </el-table-column>
         <el-table-column prop="location" label="位置" />
         <el-table-column prop="capacity" label="容量" />
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">
+            <el-tag :type="LAB_TYPE_TAG_TYPE[row.type] || 'info'">
+              {{ labTypeText(row.type) }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="开放时间">
           <template #default="{ row }"> {{ row.open_time }} - {{ row.close_time }} </template>
         </el-table-column>
@@ -104,6 +111,14 @@
         <el-form-item label="容量" prop="capacity">
           <el-input-number :min="1" v-model="form.capacity" placeholer="请输入容量" />
         </el-form-item>
+        <el-form-item label="类型" prop="type">
+          <el-radio-group v-model="form.type">
+            <el-radio v-for="opt in LAB_TYPE_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </el-radio>
+          </el-radio-group>
+          <div class="form-tip">共享：按人数累加；独占：同一时段整间仅一份有效申请</div>
+        </el-form-item>
         <el-form-item label="开放时间">
           <el-time-picker
             v-model="form.open_time"
@@ -139,6 +154,7 @@
 import { Search, Plus } from '@element-plus/icons-vue'
 import { createLabApi, deleteLabApi, getLabPageList, updateLabApi } from '@/api/lab'
 import { uploadFileApi } from '@/api/file'
+import { LAB_TYPE_OPTIONS, LAB_TYPE_TAG_TYPE, labTypeText } from '@/utils/constants'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 const params = reactive({
@@ -159,13 +175,17 @@ const form = reactive({
   capacity: 1,
   open_time: '',
   close_time: '',
-  status: 1
+  status: 1,
+  type: 'shared'
 })
 const formLoading = ref(false)
 
 const rules = {
   name: [{ required: true, message: '请输入实验室名称', trigger: 'blur' }],
-  capacity: [{ required: true, message: '请输入容量', trigger: 'blur' }]
+  capacity: [
+    { required: true, message: '请输入容量', trigger: 'blur' },
+    { type: 'number', min: 1, message: '容量必须大于 0', trigger: 'blur' }
+  ]
 }
 
 const resetForm = () => {
@@ -178,7 +198,8 @@ const resetForm = () => {
     capacity: 20,
     open_time: '08:00',
     close_time: '18:00',
-    status: 1
+    status: 1,
+    type: 'shared'
   })
 }
 
@@ -198,7 +219,8 @@ const handleEdit = (row) => {
     capacity: row.capacity,
     open_time: row.open_time,
     close_time: row.close_time,
-    status: row.status
+    status: row.status,
+    type: row.type
   })
   dialogVisible.value = true
 }
@@ -287,6 +309,13 @@ onMounted(() => {
   width: 130px;
   height: 130px;
   display: block;
+}
+.form-tip {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #909399;
 }
 </style>
 <style>

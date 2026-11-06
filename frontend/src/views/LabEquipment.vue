@@ -7,7 +7,9 @@
             <span>{{ lab?.name || '实验室' }}设备列表</span>
           </div>
           <div>
-            <el-button type="primary" @click="handlReserveLab">预约实验室</el-button>
+            <el-button v-if="lab && lab.type === 'shared'" type="primary" @click="handleReserveLab">
+              预约座位
+            </el-button>
             <el-button @click="router.push('/manager/lablist')">返回实验室列表</el-button>
           </div>
         </div>
@@ -24,9 +26,16 @@
       >
         <div style="margin-bottom: 10px">简介：{{ lab.description }}</div>
         <div>
-          位置：{{ lab.location }} <span style="margin: 0 10px">|</span> 容纳 {{ lab.capacity }} 人
+          类型：{{ labTypeText(lab.type) }}
+          <span style="margin: 0 10px">|</span>
+          位置：{{ lab.location }}
+          <span style="margin: 0 10px">|</span>
+          容纳 {{ lab.capacity }} 人
           <span style="margin: 0 10px">|</span>
           开放：{{ lab.open_time && lab.close_time ? `${lab.open_time} - ${lab.close_time}` : '-' }}
+        </div>
+        <div v-if="lab.type === 'exclusive'" class="exclusive-hint">
+          ⓘ 独占实验室：请返回实验室列表预约整间，同一时段整间仅一份申请
         </div>
       </div>
 
@@ -61,7 +70,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100">
+        <el-table-column v-if="lab && lab.type === 'shared'" label="操作" width="100">
           <template #default="{ row }">
             <el-button
               :disabled="!row.status"
@@ -69,8 +78,9 @@
               text
               bg
               @click="handleReserveEquipment(row)"
-              >预约</el-button
             >
+              预约
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -99,6 +109,7 @@
 
 <script setup>
 import { getLab } from '@/api/lab'
+import { labTypeText } from '@/utils/constants'
 import { ElMessage } from 'element-plus'
 import { ref, reactive, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -120,7 +131,7 @@ const loading = ref(false)
 const tableData = ref([])
 const total = ref(0)
 
-const handlReserveLab = () => {
+const handleReserveLab = () => {
   currentEquipment.value = null
   reserveVisible.value = true
 }
@@ -160,3 +171,11 @@ onMounted(() => {
   loadEquipment()
 })
 </script>
+
+<style scoped>
+.exclusive-hint {
+  margin-top: 10px;
+  font-size: 13px;
+  color: #e6a23c;
+}
+</style>
