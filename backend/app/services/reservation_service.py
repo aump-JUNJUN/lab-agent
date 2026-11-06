@@ -1,13 +1,20 @@
 import asyncio
-from sqlalchemy.orm import Session
 from datetime import datetime
 
+from sqlalchemy.orm import Session, selectinload
+
+from app.common.enums import (
+    OCCUPYING_STATUSES,
+    PURPOSES_REQUIRE_COURSE,
+    LabType,
+    ReservationStatus,
+)
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
 from app.database import SessionLocal
 from app.models.equipment import Equipment
 from app.models.lab import Lab
-from app.models.reservation import Reservation
+from app.models.reservation import Reservation, ReservationItem
 from app.models.user import User
 from app.schemas.reservation import ReservationCreateRequest, ReservationResponse
 
@@ -37,73 +44,138 @@ def get_reservation_page_list(
         res = ReservationResponse.model_validate(item)
         res.user_name = item.user.name if item.user else None
         res.lab_name = item.lab.name if item.lab else None
-        res.equipment_name = item.equipment.name if item.equipment else None
-        res.type = "设备" if item.equipment_id else "实验室"
         result.append(res)
 
     return PageResponse(list=result, total=total)
 
 
 def create_reservation(db: Session, current_user: User, data: ReservationCreateRequest):
-    """创建预约记录"""
+    """创建预约记录。按基础字段、对象、开放时间、同人同时段、座位、台数的顺序校验后再写入"""
     now = datetime.now()
     current_date = now.strftime("%Y-%m-%d")
     current_time = now.strftime("%H:%M")
+    course = (data.course or "").strip()
+
+    if data.purpose in PURPOSES_REQUIRE_COURSE and not course:
+        raise BusinessException(message="该用途下必须填写课程/课题")
+
+    seen_equipment_ids = set()
+    for item in data.items:
+        if item.equipment_id in seen_equipment_ids:
+            equipment = (
+                db.query(Equipment).filter(Equipment.id == item.equipment_id).first()
+            )
+            name = equipment.name if equipment else str(item.equipment_id)
+            raise BusinessException(message=f"设备「{name}」重复选择")
+        seen_equipment_ids.add(item.equipment_id)
+
     if data.date < current_date:
         raise BusinessException(message="预约日期不能小于当前的日期")
-    if data.end_time < data.start_time:
+    if data.end_time <= data.start_time:
         raise BusinessException(message="预约的结束时间不能小于开始时间")
     if data.date == current_date and data.start_time < current_time:
         raise BusinessException(message="预约开始时间不能小于当前的时间")
+
     lab = db.query(Lab).filter(Lab.id == data.lab_id).first()
     if not lab:
         raise BusinessException(message="实验室不存在")
     if lab.status != 1:
         raise BusinessException(message="实验室已关闭")
+    if lab.capacity <= 0:
+        raise BusinessException(message="实验室容量未配置，无法预约")
+
+    equipment_map = {}
+    if data.items:
+        rows = (
+            db.query(Equipment)
+            .filter(Equipment.id.in_([item.equipment_id for item in data.items]))
+            .all()
+        )
+        equipment_map = {row.id: row for row in rows}
+    for item in data.items:
+        equipment = equipment_map.get(item.equipment_id)
+        if not equipment:
+            raise BusinessException(message="实验室设备不存在")
+        if equipment.status != 1:
+            raise BusinessException(message=f"设备「{equipment.name}」正在维修")
+        if equipment.lab_id != data.lab_id:
+            raise BusinessException(message=f"设备「{equipment.name}」不属于所选实验室")
+
     if lab.open_time and data.start_time < lab.open_time:
         raise BusinessException(message="预约时间不能早于实验室的开放时间")
     if lab.close_time and data.end_time > lab.close_time:
         raise BusinessException(message="预约时间不能晚于实验室的关闭时间")
 
-    # equipment_id 不为空 则表示这次是预约的实验室设备
-    if data.equipment_id:
-        equipment = (
-            db.query(Equipment).filter(Equipment.id == data.equipment_id).first()
+    # 同一天内比较钟点；跨实验室也限制。边界相接不算重叠。
+    own_conflict = (
+        db.query(Reservation)
+        .filter(
+            Reservation.user_id == current_user.id,
+            Reservation.date == data.date,
+            Reservation.status.in_(OCCUPYING_STATUSES),
+            Reservation.start_time < data.end_time,
+            Reservation.end_time > data.start_time,
         )
-        if not equipment:
-            raise BusinessException(message="实验室设备不存在")
-        if equipment.status != 1:
-            raise BusinessException(message="实验室设备正在维修")
-
-    # 实验室或者设备是否是可预约的状态
-    query = db.query(Reservation).filter(
-        Reservation.lab_id == data.lab_id,
-        Reservation.date == data.date,
-        Reservation.status.in_([0, 1]),  # 0表示待审核  1已通过
-        Reservation.start_time < data.end_time,
-        Reservation.end_time > data.start_time,
+        .first()
     )
-    if data.equipment_id:
-        query = query.filter(
-            Reservation.equipment_id == data.equipment_id
-        )  # 预约实验室设备
-    else:
-        query = query.filter(Reservation.equipment_id.is_(None))  # 只预约实验室
-    res = query.first()
-    if res:
-        raise BusinessException(message="该时段已预约")
+    if own_conflict:
+        raise BusinessException(message="该时段你已有其他申请")
 
-    resvervation_model = Reservation(
+    overlapped = (
+        db.query(Reservation)
+        .options(selectinload(Reservation.items))
+        .filter(
+            Reservation.lab_id == data.lab_id,
+            Reservation.date == data.date,
+            Reservation.status.in_(OCCUPYING_STATUSES),
+            Reservation.start_time < data.end_time,
+            Reservation.end_time > data.start_time,
+        )
+        .all()
+    )
+    if lab.type == LabType.EXCLUSIVE:
+        if overlapped:
+            raise BusinessException(message="该实验室为独占实验室，该时段已有申请")
+    else:
+        occupied = sum(row.people_count for row in overlapped)
+        if occupied + data.people_count > lab.capacity:
+            raise BusinessException(
+                message=f"该时段实验室剩余座位不足，还剩 {lab.capacity - occupied} 个座位"
+            )
+
+    for item in data.items:
+        equipment = equipment_map[item.equipment_id]
+        occupied_qty = sum(
+            detail.quantity
+            for row in overlapped
+            for detail in row.items
+            if detail.equipment_id == item.equipment_id
+        )
+        if occupied_qty + item.quantity > equipment.quantity:
+            raise BusinessException(
+                message=(
+                    f"设备「{equipment.name}」该时段剩余数量不足，"
+                    f"还剩 {equipment.quantity - occupied_qty} 台"
+                )
+            )
+
+    reservation = Reservation(
         user_id=current_user.id,
         lab_id=data.lab_id,
-        equipment_id=data.equipment_id,
         date=data.date,
         start_time=data.start_time,
         end_time=data.end_time,
+        purpose=data.purpose.value,
+        people_count=data.people_count,
+        course=course or None,
         remark=data.remark,
-        status=0,
+        status=ReservationStatus.PENDING,
     )
-    db.add(resvervation_model)
+    reservation.items = [
+        ReservationItem(equipment_id=item.equipment_id, quantity=item.quantity)
+        for item in data.items
+    ]
+    db.add(reservation)
     db.commit()
 
 

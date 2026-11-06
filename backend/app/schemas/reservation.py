@@ -1,13 +1,23 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.common.enums import Purpose
+
+
+class ReservationItemCreateRequest(BaseModel):
+    equipment_id: int
+    quantity: int = Field(ge=1)
 
 
 class ReservationCreateRequest(BaseModel):
     lab_id: int
-    equipment_id: int | None = None
     date: str
     start_time: str
     end_time: str
+    purpose: Purpose
+    people_count: int = Field(ge=1)
+    course: str | None = None
     remark: str | None = None
+    items: list[ReservationItemCreateRequest] = []
 
 
 class ReservationResponse(BaseModel):
