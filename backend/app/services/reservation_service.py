@@ -133,7 +133,7 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
         )
         .all()
     )
-    if lab.type == LabType.EXCLUSIVE:
+    if lab.type == LabType.EXCLUSIVE.value:
         if overlapped:
             raise BusinessException(message="该实验室为独占实验室，该时段已有申请")
     else:
