@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
 from app.common.enums import (
@@ -16,7 +17,11 @@ from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.reservation import Reservation, ReservationItem
 from app.models.user import User
-from app.schemas.reservation import ReservationCreateRequest, ReservationResponse
+from app.schemas.reservation import (
+    ReservationCreateRequest,
+    ReservationItemResponse,
+    ReservationResponse,
+)
 
 
 def get_reservation_page_list(
@@ -27,7 +32,9 @@ def get_reservation_page_list(
     status: int | None = None,
 ):
     """查询预约的记录"""
-    query = db.query(Reservation)
+    query = db.query(Reservation).options(
+        selectinload(Reservation.items).selectinload(ReservationItem.equipment)
+    )
     if current_user.role != "admin":
         query = query.filter(Reservation.user_id == current_user.id)
     if status is not None:
@@ -44,6 +51,30 @@ def get_reservation_page_list(
         res = ReservationResponse.model_validate(item)
         res.user_name = item.user.name if item.user else None
         res.lab_name = item.lab.name if item.lab else None
+        details = []
+        for detail in item.items:
+            row = ReservationItemResponse.model_validate(detail)
+            row.equipment_name = detail.equipment.name if detail.equipment else None
+            details.append(row)
+        res.items = details
+        if item.status in OCCUPYING_STATUSES:
+            lab = item.lab
+            if lab.type == LabType.EXCLUSIVE.value:
+                res.remaining_seats = 0
+            else:
+                occupied = (
+                    db.query(func.sum(Reservation.people_count))
+                    .filter(
+                        Reservation.lab_id == item.lab_id,
+                        Reservation.date == item.date,
+                        Reservation.status.in_(OCCUPYING_STATUSES),
+                        Reservation.start_time < item.end_time,
+                        Reservation.end_time > item.start_time,
+                    )
+                    .scalar()
+                    or 0
+                )
+                res.remaining_seats = lab.capacity - int(occupied)
         result.append(res)
 
     return PageResponse(list=result, total=total)
@@ -186,27 +217,34 @@ def cancel_reservation(db: Session, current_user: User, reservation_id: int):
         raise BusinessException(message="预约记录不存在")
     if item.user_id != current_user.id:
         raise BusinessException(message="无权限", code=403)
-    if item.status != 0:
+    if item.status != ReservationStatus.PENDING:
         raise BusinessException(message="当前状态无法取消")
-    item.status = 3
+    item.status = ReservationStatus.CANCELLED
     db.commit()
 
 
-def audit_reservation(db: Session, reservation_id: int, status: int):
+def audit_reservation(db: Session, reservation_id: int, status: int, reason: str | None):
     """管理员审核预约"""
-    if status not in [1, 2]:
+    if status not in [ReservationStatus.APPROVED, ReservationStatus.REJECTED]:
         raise BusinessException(message="审核状态错误")
     item = db.query(Reservation).filter(Reservation.id == reservation_id).first()
     if not item:
         raise BusinessException(message="预约记录不存在")
-    if item.status != 0:
+    if item.status != ReservationStatus.PENDING:
         raise BusinessException(message="当前状态不支持审核")
+    if status == ReservationStatus.REJECTED:
+        reason = (reason or "").strip()
+        if not reason:
+            raise BusinessException(message="拒绝必须填写原因")
+    else:
+        reason = None
     item.status = status
+    item.reason = reason
     db.commit()
 
 
 def expire_pending_reservations():
-    """批量取消过期的预约单"""
+    """把已过结束时间的待审核申请标成已过期"""
     db = SessionLocal()
     try:
         now = datetime.now()
@@ -216,7 +254,7 @@ def expire_pending_reservations():
         changed = False
         for item in items:
             if item.date < today or (item.date == today and item.end_time <= time):
-                item.status = 3
+                item.status = ReservationStatus.EXPIRED
                 changed = True
         if changed:
             db.commit()

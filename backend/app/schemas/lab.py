@@ -1,5 +1,7 @@
 from pydantic import BaseModel, ConfigDict
 
+from app.common.enums import LabType
+
 
 class LabResponse(BaseModel):
     id: int
@@ -11,6 +13,7 @@ class LabResponse(BaseModel):
     open_time: str | None = None
     close_time: str | None = None
     status: int
+    type: str
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -24,6 +27,7 @@ class LabCreateRequest(BaseModel):
     open_time: str | None = None
     close_time: str | None = None
     status: int = 1
+    type: LabType = LabType.SHARED
 
 
 class LabUpdateRequest(BaseModel):
@@ -35,3 +39,4 @@ class LabUpdateRequest(BaseModel):
     open_time: str | None = None
     close_time: str | None = None
     status: int | None = None
+    type: LabType | None = None

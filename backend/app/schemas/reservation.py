@@ -20,23 +20,35 @@ class ReservationCreateRequest(BaseModel):
     items: list[ReservationItemCreateRequest] = []
 
 
+class ReservationItemResponse(BaseModel):
+    equipment_id: int
+    equipment_name: str | None = None
+    quantity: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class ReservationResponse(BaseModel):
     id: int
     user_id: int
     user_name: str | None = None
     lab_id: int
     lab_name: str | None = None
-    equipment_id: int | None = None
-    equipment_name: str | None = None
-    type: str | None = None
     date: str
     start_time: str
     end_time: str
+    purpose: str
+    people_count: int
+    course: str | None = None
     remark: str | None = None
+    reason: str | None = None
     status: int
+    items: list[ReservationItemResponse] = []
+    remaining_seats: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class AuditReservationRequest(BaseModel):
-    status: int  #  1 | 2
+    status: int  # 1 通过 | 2 拒绝
+    reason: str | None = None

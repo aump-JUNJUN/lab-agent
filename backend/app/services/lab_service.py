@@ -45,10 +45,12 @@ def get_lab(db: Session, lab_id: int):
 
 def create_lab(db: Session, data: LabCreateRequest):
     """新增"""
+    if data.capacity <= 0:
+        raise BusinessException(message="容量必须大于 0")
     exist = db.query(Lab).filter(Lab.name == data.name).first()
     if exist:
         raise BusinessException(message="实验室已存在")
-    lab = Lab(**data.model_dump())
+    lab = Lab(**data.model_dump(mode="json"))
     db.add(lab)
     db.commit()
     db.refresh(lab)
@@ -60,7 +62,9 @@ def update_lab(db: Session, lab_id: int, data: LabUpdateRequest):
     lab = db.query(Lab).filter(Lab.id == lab_id).first()
     if not lab:
         raise BusinessException(message="实验室不存在")
-    payload = data.model_dump(exclude_none=True)
+    if data.capacity is not None and data.capacity <= 0:
+        raise BusinessException(message="容量必须大于 0")
+    payload = data.model_dump(exclude_none=True, mode="json")
     for filed, value in payload.items():
         setattr(lab, filed, value)
     db.commit()

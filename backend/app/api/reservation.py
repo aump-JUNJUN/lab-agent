@@ -56,5 +56,7 @@ def audit_reservation(
     db: Session = Depends(get_db),
 ):
     """审核指定预约，通过或拒绝。仅管理员可调用"""
-    reservation_service.audit_reservation(db, reservation_id, data.status)
+    reservation_service.audit_reservation(
+        db, reservation_id, data.status, data.reason
+    )
     return Response.success()
