@@ -53,6 +53,8 @@ UNLOCK TABLES;
 -- Table structure for table `labs`
 --
 
+DROP TABLE IF EXISTS `lab_closures`;
+DROP TABLE IF EXISTS `lab_open_schedules`;
 DROP TABLE IF EXISTS `labs`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -79,9 +81,68 @@ CREATE TABLE `labs` (
 
 LOCK TABLES `labs` WRITE;
 /*!40000 ALTER TABLE `labs` DISABLE KEYS */;
-INSERT INTO `labs` VALUES (1,'计算机实验室','计算机实验室','/uploads/1789531451048_96e733ca.png','综合实验楼102',20,'09:00','18:00',1,'shared','2026-09-16 11:32:38','2026-09-16 12:04:27'),(2,'电子实验室','电子实验室','/uploads/1789531112623_bd29218a.png','综合实验楼201',20,'08:00','18:00',1,'shared','2026-09-16 11:59:04','2026-09-16 12:04:06'),(3,'物理实验室','物理实验室','/uploads/1789531179107_417a4eef.png','综合实验楼101',20,'08:00','18:00',1,'shared','2026-09-16 11:59:52','2026-09-16 12:03:56'),(4,'化学实验室','化学实验室','/uploads/1789531112623_bd29218a.png','综合实验楼301',20,'08:00','18:00',1,'exclusive','2026-09-16 18:56:36','2026-09-16 18:56:36'),(5,'生物实验室','生物实验室','/uploads/1789531112623_bd29218a.png','综合实验楼302',20,'08:00','18:00',1,'exclusive','2026-09-16 18:56:36','2026-09-16 18:56:36'),(6,'人工智能实验室','人工智能实验室','/uploads/1789531112623_bd29218a.png','综合实验楼401',30,'08:00','18:00',1,'shared','2026-09-16 18:56:36','2026-09-16 18:56:36'),(7,'机器人实验室','机器人实验室','/uploads/1789531112623_bd29218a.png','综合实验楼402',20,'09:00','17:00',1,'exclusive','2026-09-16 18:56:36','2026-09-16 18:56:36'),(8,'软件工程实验室','软件工程实验室','/uploads/1789531112623_bd29218a.png','综合实验楼501',40,'08:00','20:00',1,'shared','2026-09-16 18:56:36','2026-09-16 18:56:36');
+INSERT INTO `labs` VALUES (1,'计算机实验室','计算机实验室','/uploads/1789531451048_96e733ca.png','综合实验楼102',20,'08:00','17:00',1,'shared','2026-09-16 11:32:38','2026-09-16 12:04:27'),(2,'电子实验室','电子实验室','/uploads/1789531112623_bd29218a.png','综合实验楼201',20,'08:00','17:00',1,'shared','2026-09-16 11:59:04','2026-09-16 12:04:06'),(3,'物理实验室','物理实验室','/uploads/1789531179107_417a4eef.png','综合实验楼101',20,'08:00','17:00',1,'shared','2026-09-16 11:59:52','2026-09-16 12:03:56'),(4,'化学实验室','化学实验室','/uploads/1789531112623_bd29218a.png','综合实验楼301',20,'08:00','17:00',1,'exclusive','2026-09-16 18:56:36','2026-09-16 18:56:36'),(5,'生物实验室','生物实验室','/uploads/1789531112623_bd29218a.png','综合实验楼302',20,'08:00','17:00',1,'exclusive','2026-09-16 18:56:36','2026-09-16 18:56:36'),(6,'人工智能实验室','人工智能实验室','/uploads/1789531112623_bd29218a.png','综合实验楼401',30,'08:00','17:00',1,'shared','2026-09-16 18:56:36','2026-09-16 18:56:36'),(7,'机器人实验室','机器人实验室','/uploads/1789531112623_bd29218a.png','综合实验楼402',20,'08:00','17:00',1,'exclusive','2026-09-16 18:56:36','2026-09-16 18:56:36'),(8,'软件工程实验室','软件工程实验室','/uploads/1789531112623_bd29218a.png','综合实验楼501',40,'08:00','17:00',1,'shared','2026-09-16 18:56:36','2026-09-16 18:56:36');
 /*!40000 ALTER TABLE `labs` ENABLE KEYS */;
 UNLOCK TABLES;
+
+--
+-- Table structure for table `lab_open_schedules`
+--
+
+DROP TABLE IF EXISTS `lab_open_schedules`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `lab_open_schedules` (
+  `id` int NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `lab_id` int NOT NULL COMMENT '实验室',
+  `weekday` int NOT NULL COMMENT '星期：1-周一 … 7-周日',
+  `is_open` int NOT NULL DEFAULT 1 COMMENT '是否开放：0-不开放，1-开放',
+  `open_time` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '开放开始时间 HH:MM',
+  `close_time` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '开放结束时间 HH:MM',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_time` datetime NOT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_lab_weekday` (`lab_id`,`weekday`),
+  CONSTRAINT `lab_open_schedules_ibfk_1` FOREIGN KEY (`lab_id`) REFERENCES `labs` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='实验室一周开放作息';
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+INSERT INTO `lab_open_schedules`
+  (`lab_id`, `weekday`, `is_open`, `open_time`, `close_time`, `create_time`, `update_time`)
+SELECT l.`id`, w.`weekday`,
+       IF(w.`weekday` <= 6, 1, 0),
+       IF(w.`weekday` <= 6, '08:00', NULL),
+       IF(w.`weekday` <= 6, '17:00', NULL),
+       NOW(), NOW()
+FROM `labs` l
+CROSS JOIN (
+  SELECT 1 AS `weekday` UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL
+  SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7
+) w;
+
+--
+-- Table structure for table `lab_closures`
+--
+
+DROP TABLE IF EXISTS `lab_closures`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `lab_closures` (
+  `id` int NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `lab_id` int NOT NULL COMMENT '实验室',
+  `date` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '闭馆日期',
+  `reason` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '闭馆原因',
+  `created_by` int NOT NULL COMMENT '登记人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_time` datetime NOT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_lab_date` (`lab_id`,`date`),
+  KEY `date` (`date`),
+  KEY `created_by` (`created_by`),
+  CONSTRAINT `lab_closures_ibfk_1` FOREIGN KEY (`lab_id`) REFERENCES `labs` (`id`),
+  CONSTRAINT `lab_closures_ibfk_2` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='实验室临时闭馆';
+/*!40101 SET character_set_client = @saved_cs_client */;
 
 --
 -- Table structure for table `reservations`
@@ -103,6 +164,7 @@ CREATE TABLE `reservations` (
   `course` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '课程或课题，个人练习可为空',
   `remark` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '备注',
   `reason` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '审核拒绝原因（后续取消原因复用）',
+  `cancel_source` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '取消来源：student-学生主动取消，closure-系统闭馆取消',
   `status` int NOT NULL DEFAULT 0 COMMENT '预约状态 0待审核，1已通过，2已拒绝，3已取消，4已过期，5使用中，6已完成，7爽约',
   `create_time` datetime NOT NULL COMMENT '创建时间',
   `update_time` datetime NOT NULL COMMENT '更新时间',
@@ -120,7 +182,7 @@ CREATE TABLE `reservations` (
 
 LOCK TABLES `reservations` WRITE;
 /*!40000 ALTER TABLE `reservations` DISABLE KEYS */;
-INSERT INTO `reservations` VALUES (1,4,8,'2026-09-17','15:00','16:00','personal',1,NULL,'',NULL,3,'2026-09-17 14:53:58','2026-09-18 10:31:46'),(2,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,3,'2026-09-17 14:55:50','2026-09-18 18:00:06'),(3,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,3,'2026-09-17 14:56:14','2026-09-20 09:16:04'),(4,4,8,'2026-09-20','09:00','18:00','personal',1,NULL,'111',NULL,3,'2026-09-17 14:57:01','2026-09-20 18:00:09'),(5,4,8,'2026-09-22','09:00','18:00','personal',1,NULL,'2222',NULL,0,'2026-09-17 15:00:21','2026-09-17 15:00:21'),(6,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,3,'2026-09-17 15:11:34','2026-09-17 16:34:03'),(7,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,3,'2026-09-17 15:12:24','2026-09-17 16:33:33'),(8,3,7,'2026-09-18','09:00','15:00','personal',1,NULL,'',NULL,2,'2026-09-17 16:39:55','2026-09-17 16:47:09'),(9,3,7,'2026-09-18','09:00','12:00','personal',1,NULL,'',NULL,1,'2026-09-17 16:40:24','2026-09-17 16:46:30'),(10,4,6,'2026-09-19','09:00','16:00','personal',1,NULL,'',NULL,3,'2026-09-18 10:12:56','2026-09-20 09:16:04'),(11,4,3,'2026-09-21','14:00','15:00','personal',1,NULL,NULL,NULL,0,'2026-09-20 16:31:25','2026-09-20 16:31:25'),(12,4,5,'2026-09-22','14:00','16:00','personal',1,NULL,NULL,NULL,0,'2026-09-20 16:33:35','2026-09-20 16:33:35'),(13,4,4,'2026-09-21','16:00','18:00','personal',1,NULL,NULL,NULL,0,'2026-09-20 16:42:03','2026-09-20 16:42:03'),(14,4,3,'2026-09-22','14:00','18:00','personal',1,NULL,NULL,NULL,0,'2026-09-21 12:59:51','2026-09-21 12:59:51');
+INSERT INTO `reservations` VALUES (1,4,8,'2026-09-17','15:00','16:00','personal',1,NULL,'',NULL,'student',3,'2026-09-17 14:53:58','2026-09-18 10:31:46'),(2,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,'student',3,'2026-09-17 14:55:50','2026-09-18 18:00:06'),(3,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,'student',3,'2026-09-17 14:56:14','2026-09-20 09:16:04'),(4,4,8,'2026-09-20','09:00','18:00','personal',1,NULL,'111',NULL,'student',3,'2026-09-17 14:57:01','2026-09-20 18:00:09'),(5,4,8,'2026-09-22','09:00','18:00','personal',1,NULL,'2222',NULL,NULL,0,'2026-09-17 15:00:21','2026-09-17 15:00:21'),(6,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,'student',3,'2026-09-17 15:11:34','2026-09-17 16:34:03'),(7,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,'student',3,'2026-09-17 15:12:24','2026-09-17 16:33:33'),(8,3,7,'2026-09-18','09:00','15:00','personal',1,NULL,'',NULL,NULL,2,'2026-09-17 16:39:55','2026-09-17 16:47:09'),(9,3,7,'2026-09-18','09:00','12:00','personal',1,NULL,'',NULL,NULL,1,'2026-09-17 16:40:24','2026-09-17 16:46:30'),(10,4,6,'2026-09-19','09:00','16:00','personal',1,NULL,'',NULL,'student',3,'2026-09-18 10:12:56','2026-09-20 09:16:04'),(11,4,3,'2026-09-21','14:00','15:00','personal',1,NULL,NULL,NULL,NULL,0,'2026-09-20 16:31:25','2026-09-20 16:31:25'),(12,4,5,'2026-09-22','14:00','16:00','personal',1,NULL,NULL,NULL,NULL,0,'2026-09-20 16:33:35','2026-09-20 16:33:35'),(13,4,4,'2026-09-21','16:00','18:00','personal',1,NULL,NULL,NULL,NULL,0,'2026-09-20 16:42:03','2026-09-20 16:42:03'),(14,4,3,'2026-09-22','14:00','18:00','personal',1,NULL,NULL,NULL,NULL,0,'2026-09-21 12:59:51','2026-09-21 12:59:51');
 /*!40000 ALTER TABLE `reservations` ENABLE KEYS */;
 UNLOCK TABLES;
 

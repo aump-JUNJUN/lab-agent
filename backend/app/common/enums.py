@@ -36,3 +36,22 @@ class LabType(str, Enum):
 
     SHARED = "shared"  # 共享：按人数累加
     EXCLUSIVE = "exclusive"  # 独占：同时段仅一份有效申请
+
+
+class Weekday(IntEnum):
+    """ISO 星期，与 date.isoweekday() 一致"""
+
+    MONDAY = 1
+    TUESDAY = 2
+    WEDNESDAY = 3
+    THURSDAY = 4
+    FRIDAY = 5
+    SATURDAY = 6
+    SUNDAY = 7
+
+
+class CancelSource(str, Enum):
+    """取消来源（reservations.cancel_source）"""
+
+    STUDENT = "student"  # 学生主动取消
+    CLOSURE = "closure"  # 系统因临时闭馆取消
