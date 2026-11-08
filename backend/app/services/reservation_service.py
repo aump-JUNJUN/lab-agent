@@ -1,5 +1,4 @@
 import asyncio
-from datetime import datetime
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
@@ -7,6 +6,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.common.enums import (
     OCCUPYING_STATUSES,
     PURPOSES_REQUIRE_COURSE,
+    CancelSource,
     LabType,
     ReservationStatus,
 )
@@ -22,6 +22,8 @@ from app.schemas.reservation import (
     ReservationItemResponse,
     ReservationResponse,
 )
+from app.services import lab_schedule_service
+from app.utils.datetime_utils import current_time_str, is_valid_date, is_valid_time, today_str
 
 
 def get_reservation_page_list(
@@ -82,9 +84,8 @@ def get_reservation_page_list(
 
 def create_reservation(db: Session, current_user: User, data: ReservationCreateRequest):
     """创建预约记录。按基础字段、对象、开放时间、同人同时段、座位、台数的顺序校验后再写入"""
-    now = datetime.now()
-    current_date = now.strftime("%Y-%m-%d")
-    current_time = now.strftime("%H:%M")
+    current_date = today_str()
+    current_time = current_time_str()
     course = (data.course or "").strip()
 
     if data.purpose in PURPOSES_REQUIRE_COURSE and not course:
@@ -99,6 +100,11 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
             name = equipment.name if equipment else str(item.equipment_id)
             raise BusinessException(message=f"设备「{name}」重复选择")
         seen_equipment_ids.add(item.equipment_id)
+
+    if not is_valid_date(data.date):
+        raise BusinessException(message="日期格式应为 YYYY-MM-DD")
+    if not is_valid_time(data.start_time) or not is_valid_time(data.end_time):
+        raise BusinessException(message="时间格式应为 HH:MM")
 
     if data.date < current_date:
         raise BusinessException(message="预约日期不能小于当前的日期")
@@ -132,10 +138,9 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
         if equipment.lab_id != data.lab_id:
             raise BusinessException(message=f"设备「{equipment.name}」不属于所选实验室")
 
-    if lab.open_time and data.start_time < lab.open_time:
-        raise BusinessException(message="预约时间不能早于实验室的开放时间")
-    if lab.close_time and data.end_time > lab.close_time:
-        raise BusinessException(message="预约时间不能晚于实验室的关闭时间")
+    lab_schedule_service.ensure_lab_open(
+        db, lab, data.date, data.start_time, data.end_time
+    )
 
     # 同一天内比较钟点；跨实验室也限制。边界相接不算重叠。
     own_conflict = (
@@ -220,6 +225,7 @@ def cancel_reservation(db: Session, current_user: User, reservation_id: int):
     if item.status != ReservationStatus.PENDING:
         raise BusinessException(message="当前状态无法取消")
     item.status = ReservationStatus.CANCELLED
+    item.cancel_source = CancelSource.STUDENT.value
     db.commit()
 
 
@@ -247,9 +253,8 @@ def expire_pending_reservations():
     """把已过结束时间的待审核申请标成已过期"""
     db = SessionLocal()
     try:
-        now = datetime.now()
-        today = now.strftime("%Y-%m-%d")
-        time = now.strftime("%H:%M")
+        today = today_str()
+        time = current_time_str()
         items = db.query(Reservation).filter(Reservation.status == 0).all()
         changed = False
         for item in items:

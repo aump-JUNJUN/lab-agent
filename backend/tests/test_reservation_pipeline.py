@@ -156,7 +156,7 @@ def test_start_before_open_time_is_rejected(db, student, make_request):
         lambda: create(
             db, student, make_request(start_time="07:00", end_time="08:00")
         ),
-        "预约时间不能早于实验室的开放时间",
+        "预约时间需在当天开放时段 08:00–17:00 内",
     )
 
 
@@ -165,7 +165,7 @@ def test_end_after_close_time_is_rejected(db, student, make_request):
         lambda: create(
             db, student, make_request(start_time="17:00", end_time="19:00")
         ),
-        "预约时间不能晚于实验室的关闭时间",
+        "预约时间需在当天开放时段 08:00–17:00 内",
     )
 
 

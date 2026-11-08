@@ -65,6 +65,7 @@ def test_only_pending_own_reservations_can_be_cancelled(db, student, make_reques
     item = db.query(Reservation).one()
     reservation_service.cancel_reservation(db, student, item.id)
     assert item.status == 3
+    assert item.cancel_source == "student"
     for value in (1, 2, 3):
         item.status = value
         db.commit()

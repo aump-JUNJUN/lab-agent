@@ -29,6 +29,7 @@ sys.modules["app.services.kb_service"] = kb
 from app.database import Base, SessionLocal, engine
 from app.models.equipment import Equipment
 from app.models.lab import Lab
+from app.models.lab_schedule import LabClosure, LabOpenSchedule
 from app.models.user import User
 from app.schemas.reservation import ReservationCreateRequest
 
@@ -46,7 +47,7 @@ def db():
 
 @pytest.fixture
 def frozen_now(monkeypatch):
-    import app.services.reservation_service as reservation_service
+    import app.utils.datetime_utils as datetime_utils
 
     real = datetime
 
@@ -55,7 +56,7 @@ def frozen_now(monkeypatch):
         def now(cls, tz=None):
             return real(2026, 6, 1, 12, 0)
 
-    monkeypatch.setattr(reservation_service, "datetime", FrozenDateTime)
+    monkeypatch.setattr(datetime_utils, "datetime", FrozenDateTime)
     return real(2026, 6, 1, 12, 0)
 
 

@@ -1,13 +1,18 @@
 from operator import or_
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
 from app.models.lab import Lab
+from app.models.lab_schedule import LabClosure, LabOpenSchedule
 from app.schemas.lab import (
     LabCreateRequest,
     LabResponse,
     LabUpdateRequest,
 )
-from sqlalchemy.orm import Session
+from app.services import lab_schedule_service
 
 
 def get_lab_page_list(
@@ -52,6 +57,9 @@ def create_lab(db: Session, data: LabCreateRequest):
         raise BusinessException(message="实验室已存在")
     lab = Lab(**data.model_dump(mode="json"))
     db.add(lab)
+    db.flush()
+    for row in lab_schedule_service.build_default_schedule(lab.id):
+        db.add(row)
     db.commit()
     db.refresh(lab)
     return LabResponse.model_validate(lab)
@@ -77,5 +85,18 @@ def delete_lab(db: Session, lab_id: int):
     lab = db.query(Lab).filter(Lab.id == lab_id).first()
     if not lab:
         raise BusinessException(message="实验室不存在")
-    db.delete(lab)
-    db.commit()
+    try:
+        db.query(LabOpenSchedule).filter(LabOpenSchedule.lab_id == lab_id).delete(
+            synchronize_session=False
+        )
+        db.query(LabClosure).filter(LabClosure.lab_id == lab_id).delete(
+            synchronize_session=False
+        )
+        db.delete(lab)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise BusinessException(message="实验室下存在预约或设备，无法删除")
+    except Exception:
+        db.rollback()
+        raise
