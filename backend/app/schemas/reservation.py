@@ -42,6 +42,7 @@ class ReservationResponse(BaseModel):
     course: str | None = None
     remark: str | None = None
     reason: str | None = None
+    cancel_source: str | None = None
     status: int
     items: list[ReservationItemResponse] = []
     remaining_seats: int | None = None

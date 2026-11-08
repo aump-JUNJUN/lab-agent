@@ -36,16 +36,18 @@ def get_lab_page_list(
         .limit(page_size)
         .all()
     )
-    return PageResponse(
-        list=[LabResponse.model_validate(item) for item in items], total=total
-    )
+    responses = [LabResponse.model_validate(item) for item in items]
+    lab_schedule_service.fill_today_open_info(db, items, responses)
+    return PageResponse(list=responses, total=total)
 
 
 def get_lab(db: Session, lab_id: int):
     lab = db.query(Lab).filter(Lab.id == lab_id).first()
     if not lab:
         raise BusinessException(message="实验室不存在")
-    return LabResponse.model_validate(lab)
+    res = LabResponse.model_validate(lab)
+    lab_schedule_service.fill_today_open_info(db, [lab], [res])
+    return res
 
 
 def create_lab(db: Session, data: LabCreateRequest):
@@ -62,7 +64,9 @@ def create_lab(db: Session, data: LabCreateRequest):
         db.add(row)
     db.commit()
     db.refresh(lab)
-    return LabResponse.model_validate(lab)
+    res = LabResponse.model_validate(lab)
+    lab_schedule_service.fill_today_open_info(db, [lab], [res])
+    return res
 
 
 def update_lab(db: Session, lab_id: int, data: LabUpdateRequest):
@@ -77,7 +81,9 @@ def update_lab(db: Session, lab_id: int, data: LabUpdateRequest):
         setattr(lab, filed, value)
     db.commit()
     db.refresh(lab)
-    return LabResponse.model_validate(lab)
+    res = LabResponse.model_validate(lab)
+    lab_schedule_service.fill_today_open_info(db, [lab], [res])
+    return res
 
 
 def delete_lab(db: Session, lab_id: int):

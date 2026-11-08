@@ -14,6 +14,10 @@ class LabResponse(BaseModel):
     close_time: str | None = None
     status: int
     type: str
+    is_open_today: bool | None = None
+    open_time_today: str | None = None
+    close_time_today: str | None = None
+    closure_reason_today: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -120,3 +120,28 @@ def test_save_schedule_rejects_open_time_order(db, shared_lab):
     with pytest.raises(BusinessException) as error:
         lab_schedule_service.save_lab_schedule(db, shared_lab.id, rows)
     assert error.value.message == "开放时间必须早于关闭时间"
+
+
+def test_lab_list_shows_default_open_hours_for_today(db, shared_lab, frozen_now):
+    page = lab_service.get_lab_page_list(db, 1, 10)
+    row = page.list[0]
+    assert row.is_open_today is True
+    assert row.open_time_today == "08:00"
+    assert row.close_time_today == "17:00"
+    assert row.closure_reason_today is None
+
+
+def test_today_closure_overrides_schedule_on_lab_detail(db, admin, shared_lab, frozen_now):
+    lab_schedule_service.create_closure(db, admin, shared_lab.id, "2026-06-01", "检修")
+    row = lab_service.get_lab(db, shared_lab.id)
+    assert row.is_open_today is False
+    assert row.closure_reason_today == "检修"
+    assert row.open_time_today is None
+
+
+def test_closed_lab_is_not_open_today(db, shared_lab, frozen_now):
+    shared_lab.status = 0
+    db.commit()
+    row = lab_service.get_lab(db, shared_lab.id)
+    assert row.is_open_today is False
+    assert row.closure_reason_today is None

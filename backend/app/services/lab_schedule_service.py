@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.common.constants import (
     DEFAULT_CLOSE_TIME,
@@ -11,10 +11,12 @@ from app.common.constants import (
 )
 from app.common.enums import OCCUPYING_STATUSES, CancelSource, ReservationStatus
 from app.common.exceptions import BusinessException
+from app.common.response import PageResponse
 from app.models.lab import Lab
 from app.models.lab_schedule import LabClosure, LabOpenSchedule
 from app.models.reservation import Reservation
 from app.models.user import User
+from app.schemas.lab_closure import LabClosureResponse
 from app.utils.datetime_utils import (
     current_time_str,
     is_valid_date,
@@ -77,6 +79,7 @@ def save_lab_schedule(db: Session, lab_id: int, rows):
     except Exception:
         db.rollback()
         raise
+    return get_lab_schedule(db, lab_id)
 
 
 def resolve_open_status(db: Session, lab: Lab, date: str) -> OpenStatus:
@@ -165,6 +168,99 @@ def create_closure(db: Session, admin: User, lab_id: int, date: str, reason: str
     return cancelled
 
 
+def get_closure_page_list(
+    db: Session,
+    page: int,
+    page_size: int,
+    lab_id: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+):
+    """闭馆分页列表。日期非法时拒绝，并带出实验室名和登记人。"""
+    if date_from and not is_valid_date(date_from):
+        raise BusinessException(message="日期格式应为 YYYY-MM-DD")
+    if date_to and not is_valid_date(date_to):
+        raise BusinessException(message="日期格式应为 YYYY-MM-DD")
+    query = db.query(LabClosure).options(
+        selectinload(LabClosure.lab),
+        selectinload(LabClosure.creator),
+    )
+    if lab_id:
+        query = query.filter(LabClosure.lab_id == lab_id)
+    if date_from:
+        query = query.filter(LabClosure.date >= date_from)
+    if date_to:
+        query = query.filter(LabClosure.date <= date_to)
+    total = query.count()
+    items = (
+        query.order_by(LabClosure.date.desc(), LabClosure.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    result = []
+    for item in items:
+        row = LabClosureResponse.model_validate(item)
+        row.lab_name = item.lab.name if item.lab else None
+        row.creator_name = item.creator.name if item.creator else None
+        result.append(row)
+    return PageResponse(list=result, total=total)
+
+
+def fill_today_open_info(db: Session, labs, responses):
+    """为实验室列表/详情批量填充今日开放信息，固定 2 次查询。"""
+    if not labs:
+        return
+    today = today_str()
+    weekday = parse_date(today).isoweekday()
+    lab_ids = [lab.id for lab in labs]
+
+    schedules = (
+        db.query(LabOpenSchedule)
+        .filter(
+            LabOpenSchedule.lab_id.in_(lab_ids),
+            LabOpenSchedule.weekday == weekday,
+        )
+        .all()
+    )
+    schedule_map = {row.lab_id: row for row in schedules}
+
+    closures = (
+        db.query(LabClosure)
+        .filter(
+            LabClosure.lab_id.in_(lab_ids),
+            LabClosure.date == today,
+        )
+        .all()
+    )
+    closure_map = {row.lab_id: row for row in closures}
+
+    for lab, res in zip(labs, responses):
+        if lab.status != 1:
+            res.is_open_today = False
+            continue
+
+        closure = closure_map.get(lab.id)
+        if closure:
+            res.is_open_today = False
+            res.closure_reason_today = closure.reason
+            continue
+
+        schedule = schedule_map.get(lab.id)
+        if schedule is None:
+            is_open = weekday in DEFAULT_OPEN_WEEKDAYS
+            open_time = DEFAULT_OPEN_TIME if is_open else None
+            close_time = DEFAULT_CLOSE_TIME if is_open else None
+        else:
+            is_open = bool(schedule.is_open)
+            open_time = schedule.open_time
+            close_time = schedule.close_time
+
+        res.is_open_today = is_open
+        res.open_time_today = open_time
+        res.close_time_today = close_time
+
+
 def delete_closure(db: Session, closure_id: int):
     """硬删除闭馆记录，不恢复已被取消的申请。"""
     closure = db.query(LabClosure).filter(LabClosure.id == closure_id).first()
@@ -215,7 +311,7 @@ def _validate_schedule_rows(lab_id: int, rows) -> list[LabOpenSchedule]:
         close_time = _field(row, "close_time")
         if is_open == 1:
             if not open_time or not close_time:
-                raise BusinessException(message="开放日必须填写开放时间")
+                raise BusinessException(message="开放日必须填写开始和结束时间")
             if not is_valid_time(open_time) or not is_valid_time(close_time):
                 raise BusinessException(message="时间格式应为 HH:MM")
             if open_time >= close_time:
