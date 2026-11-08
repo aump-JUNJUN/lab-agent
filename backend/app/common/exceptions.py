@@ -24,9 +24,19 @@ class BusinessException(Exception):
 
 async def bussiness_excpetion_hadler(request: Request, exc: BusinessException):
     """自定义业务异常处理器"""
+    data = None
+    if exc.reason_code:
+        data = {
+            "reason_code": exc.reason_code,
+            "details": exc.details or {},
+        }
     return JSONResponse(
         status_code=200,
-        content=Response.error(code=exc.code, message=exc.message).model_dump(),
+        content=Response.error(
+            code=exc.code,
+            message=exc.message,
+            data=data,
+        ).model_dump(),
     )
 
 

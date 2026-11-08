@@ -11,6 +11,7 @@ class EquipmentResponse(BaseModel):
     spec: str | None = None
     quantity: int
     status: int
+    require_training: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -23,6 +24,7 @@ class EquipmentCreateRequest(BaseModel):
     spec: str | None = None
     quantity: int = 1
     status: int = 1
+    require_training: bool = False
 
 
 class EquipmentUpdateRequest(BaseModel):
@@ -33,3 +35,4 @@ class EquipmentUpdateRequest(BaseModel):
     spec: str | None = None
     quantity: int | None = None
     status: int | None = None
+    require_training: bool | None = None
