@@ -82,15 +82,8 @@ def save_lab_schedule(db: Session, lab_id: int, rows):
     return get_lab_schedule(db, lab_id)
 
 
-def resolve_open_status(db: Session, lab: Lab, date: str) -> OpenStatus:
+def _build_open_status(lab, weekday, schedule, closure) -> OpenStatus:
     """闭馆优先于星期作息。不判断实验室整间开关。"""
-    if not is_valid_date(date):
-        raise BusinessException(message="日期格式应为 YYYY-MM-DD")
-    closure = (
-        db.query(LabClosure)
-        .filter(LabClosure.lab_id == lab.id, LabClosure.date == date)
-        .first()
-    )
     if closure:
         return OpenStatus(
             is_open=False,
@@ -98,10 +91,8 @@ def resolve_open_status(db: Session, lab: Lab, date: str) -> OpenStatus:
             message=f"该实验室当天临时闭馆：{closure.reason}",
             closure_reason=closure.reason,
         )
-    weekday = parse_date(date).isoweekday()
-    schedule = next(
-        row for row in get_lab_schedule(db, lab.id) if row.weekday == weekday
-    )
+    if schedule is None:
+        schedule = _default_row(lab.id, weekday)
     if schedule.is_open == 0:
         return OpenStatus(
             is_open=False,
@@ -113,6 +104,58 @@ def resolve_open_status(db: Session, lab: Lab, date: str) -> OpenStatus:
         open_time=schedule.open_time,
         close_time=schedule.close_time,
     )
+
+
+def resolve_open_statuses(db: Session, labs, date: str) -> dict[int, OpenStatus]:
+    """一次查出多间实验室在某一天的开放状态。"""
+    if not labs:
+        return {}
+    if not is_valid_date(date):
+        raise BusinessException(message="日期格式应为 YYYY-MM-DD")
+    weekday = parse_date(date).isoweekday()
+    lab_ids = [lab.id for lab in labs]
+    schedules = (
+        db.query(LabOpenSchedule)
+        .filter(
+            LabOpenSchedule.lab_id.in_(lab_ids),
+            LabOpenSchedule.weekday == weekday,
+        )
+        .all()
+    )
+    schedule_map = {row.lab_id: row for row in schedules}
+    closures = (
+        db.query(LabClosure)
+        .filter(LabClosure.lab_id.in_(lab_ids), LabClosure.date == date)
+        .all()
+    )
+    closure_map = {row.lab_id: row for row in closures}
+    return {
+        lab.id: _build_open_status(
+            lab, weekday, schedule_map.get(lab.id), closure_map.get(lab.id)
+        )
+        for lab in labs
+    }
+
+
+def resolve_open_status(db: Session, lab: Lab, date: str) -> OpenStatus:
+    """闭馆优先于星期作息。不判断实验室整间开关。"""
+    if not is_valid_date(date):
+        raise BusinessException(message="日期格式应为 YYYY-MM-DD")
+    weekday = parse_date(date).isoweekday()
+    closure = (
+        db.query(LabClosure)
+        .filter(LabClosure.lab_id == lab.id, LabClosure.date == date)
+        .first()
+    )
+    schedule = (
+        db.query(LabOpenSchedule)
+        .filter(
+            LabOpenSchedule.lab_id == lab.id,
+            LabOpenSchedule.weekday == weekday,
+        )
+        .first()
+    )
+    return _build_open_status(lab, weekday, schedule, closure)
 
 
 def ensure_lab_open(db: Session, lab: Lab, date: str, start_time: str, end_time: str):

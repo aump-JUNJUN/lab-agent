@@ -9,6 +9,7 @@ from app.common.enums import (
     CancelSource,
     LabType,
     ReservationStatus,
+    TrainingStatus,
 )
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
@@ -22,7 +23,8 @@ from app.schemas.reservation import (
     ReservationItemResponse,
     ReservationResponse,
 )
-from app.services import lab_schedule_service
+from app.services import lab_schedule_service, reservation_rules, training_service
+from app.services.reservation_rules import RuleIssue
 from app.utils.datetime_utils import current_time_str, is_valid_date, is_valid_time, today_str
 
 
@@ -82,8 +84,18 @@ def get_reservation_page_list(
     return PageResponse(list=result, total=total)
 
 
+def _raise_issue(issue: RuleIssue | None):
+    if issue is None:
+        return
+    raise BusinessException(
+        message=issue.message,
+        reason_code=issue.reason_code,
+        details=issue.details,
+    )
+
+
 def create_reservation(db: Session, current_user: User, data: ReservationCreateRequest):
-    """创建预约记录。按基础字段、对象、开放时间、同人同时段、座位、台数的顺序校验后再写入"""
+    """创建预约记录。按基础字段、对象、开放时间、同人同时段、座位、台数、培训的顺序校验后再写入"""
     current_date = today_str()
     current_time = current_time_str()
     course = (data.course or "").strip()
@@ -116,10 +128,8 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
     lab = db.query(Lab).filter(Lab.id == data.lab_id).first()
     if not lab:
         raise BusinessException(message="实验室不存在")
-    if lab.status != 1:
-        raise BusinessException(message="实验室已关闭")
-    if lab.capacity <= 0:
-        raise BusinessException(message="实验室容量未配置，无法预约")
+    _raise_issue(reservation_rules.lab_status_issue(lab))
+    _raise_issue(reservation_rules.lab_capacity_config_issue(lab, data.people_count))
 
     equipment_map = {}
     if data.items:
@@ -133,13 +143,14 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
         equipment = equipment_map.get(item.equipment_id)
         if not equipment:
             raise BusinessException(message="实验室设备不存在")
-        if equipment.status != 1:
-            raise BusinessException(message=f"设备「{equipment.name}」正在维修")
         if equipment.lab_id != data.lab_id:
             raise BusinessException(message=f"设备「{equipment.name}」不属于所选实验室")
+    for item in data.items:
+        _raise_issue(reservation_rules.equipment_maintenance_issue(equipment_map[item.equipment_id]))
 
-    lab_schedule_service.ensure_lab_open(
-        db, lab, data.date, data.start_time, data.end_time
+    open_status = lab_schedule_service.resolve_open_status(db, lab, data.date)
+    _raise_issue(
+        reservation_rules.open_status_issue(open_status, data.start_time, data.end_time)
     )
 
     # 同一天内比较钟点；跨实验室也限制。边界相接不算重叠。
@@ -152,10 +163,10 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
             Reservation.start_time < data.end_time,
             Reservation.end_time > data.start_time,
         )
+        .order_by(Reservation.id)
         .first()
     )
-    if own_conflict:
-        raise BusinessException(message="该时段你已有其他申请")
+    _raise_issue(reservation_rules.user_conflict_issue(own_conflict))
 
     overlapped = (
         db.query(Reservation)
@@ -169,15 +180,14 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
         )
         .all()
     )
-    if lab.type == LabType.EXCLUSIVE.value:
-        if overlapped:
-            raise BusinessException(message="该实验室为独占实验室，该时段已有申请")
-    else:
-        occupied = sum(row.people_count for row in overlapped)
-        if occupied + data.people_count > lab.capacity:
-            raise BusinessException(
-                message=f"该时段实验室剩余座位不足，还剩 {lab.capacity - occupied} 个座位"
-            )
+    _raise_issue(
+        reservation_rules.lab_occupancy_issue(
+            lab,
+            data.people_count,
+            len(overlapped),
+            sum(row.people_count for row in overlapped),
+        )
+    )
 
     for item in data.items:
         equipment = equipment_map[item.equipment_id]
@@ -187,13 +197,28 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
             for detail in row.items
             if detail.equipment_id == item.equipment_id
         )
-        if occupied_qty + item.quantity > equipment.quantity:
-            raise BusinessException(
-                message=(
-                    f"设备「{equipment.name}」该时段剩余数量不足，"
-                    f"还剩 {equipment.quantity - occupied_qty} 台"
-                )
-            )
+        _raise_issue(
+            reservation_rules.equipment_quantity_issue(equipment, occupied_qty, item.quantity)
+        )
+
+    training_ids = [
+        item.equipment_id
+        for item in data.items
+        if equipment_map[item.equipment_id].require_training
+    ]
+    snapshots = training_service.get_training_snapshots(
+        db, current_user.id, training_ids, data.date
+    )
+    for item in data.items:
+        equipment = equipment_map[item.equipment_id]
+        snapshot = snapshots.get(equipment.id)
+        if not equipment.require_training:
+            status, expires_at = TrainingStatus.NOT_REQUIRED, None
+        elif snapshot is None:
+            status, expires_at = TrainingStatus.MISSING, None
+        else:
+            status, expires_at = snapshot.status, snapshot.expires_at
+        _raise_issue(reservation_rules.training_issue(equipment, status, expires_at))
 
     reservation = Reservation(
         user_id=current_user.id,

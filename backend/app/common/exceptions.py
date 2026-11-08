@@ -8,9 +8,17 @@ from app.common.response import Response
 class BusinessException(Exception):
     """自定义的业务异常"""
 
-    def __init__(self, message: str, code: int = 500):
+    def __init__(
+        self,
+        message: str,
+        code: int = 500,
+        reason_code: str | None = None,
+        details: dict | None = None,
+    ):
         self.message = message
         self.code = code
+        self.reason_code = reason_code
+        self.details = details or {}
         super().__init__(message)
 
 
