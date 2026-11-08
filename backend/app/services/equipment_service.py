@@ -44,6 +44,16 @@ def get_equipment_page_list(
     return PageResponse(list=result, total=total)
 
 
+def get_equipment(db: Session, equipment_id: int):
+    """设备详情"""
+    equipment = db.query(Equipment).filter(Equipment.id == equipment_id).first()
+    if not equipment:
+        raise BusinessException(message="实验室设备不存在")
+    res = EquipmentResponse.model_validate(equipment)
+    res.lab_name = equipment.lab.name if equipment.lab else None
+    return res
+
+
 def create_equipment(db: Session, data: EquipmentCreateRequest):
     """新增"""
     exist = db.query(Equipment).filter(Equipment.name == data.name).first()

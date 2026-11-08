@@ -6,7 +6,7 @@ from app.database import get_db
 from app.dependencies.auth import get_current_admin, get_current_user
 from app.models.user import User
 from app.schemas.reservation import AuditReservationRequest, ReservationCreateRequest
-from app.services import reservation_service
+from app.services import availability_service, reservation_service
 
 router = APIRouter(prefix="/reservation", tags=["预约相关接口"])
 
@@ -22,6 +22,37 @@ def get_reservation_page_list(
     """分页查询预约。登录用户可调用；普通用户只能看到自己的记录"""
     res = reservation_service.get_reservation_page_list(
         db, current_user, page, page_size, status
+    )
+    return Response.success(data=res)
+
+
+@router.get("/availability")
+def get_reservation_availability(
+    date: str,
+    start_time: str,
+    end_time: str,
+    people_count: int = 1,
+    lab_id: int | None = None,
+    lab_keywords: str | None = None,
+    equipment_keywords: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """可约查询。登录用户可调用，只读，不产生预约记录。"""
+    res = availability_service.get_availability(
+        db,
+        current_user,
+        date=date,
+        start_time=start_time,
+        end_time=end_time,
+        people_count=people_count,
+        lab_id=lab_id,
+        lab_keywords=lab_keywords,
+        equipment_keywords=equipment_keywords,
+        page=page,
+        page_size=page_size,
     )
     return Response.success(data=res)
 

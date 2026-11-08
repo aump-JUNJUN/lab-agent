@@ -28,6 +28,16 @@ def get_equipment_list(
     return Response.success(data=res)
 
 
+@router.get("/{equipment_id}")
+def get_equipment(
+    equipment_id: int,
+    current_user: Equipment = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    res = equipment_service.get_equipment(db, equipment_id)
+    return Response.success(data=res)
+
+
 @router.post("")
 def create_equipment(
     data: EquipmentCreateRequest,
