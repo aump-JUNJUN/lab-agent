@@ -59,6 +59,10 @@
               <el-icon><House /></el-icon>
               <span>实验室管理</span>
             </el-menu-item>
+            <el-menu-item index="/manager/closure" v-if="userInfo?.role === 'admin'">
+              <el-icon><Calendar /></el-icon>
+              <span>临时闭馆</span>
+            </el-menu-item>
             <el-menu-item index="/manager/equipment" v-if="userInfo?.role === 'admin'">
               <el-icon><Setting /></el-icon>
               <span>设备列表管理</span>
@@ -93,7 +97,8 @@ import {
   OfficeBuilding,
   Tickets,
   DocumentChecked,
-  ChatDotRound
+  ChatDotRound,
+  Calendar
 } from '@element-plus/icons-vue'
 
 const { userInfo } = useUser()

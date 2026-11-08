@@ -54,14 +54,17 @@
               <div style="font-size: 13px; margin-top: 6px; color: #666">
                 容量：{{ item.capacity }} 人
               </div>
-              <div style="font-size: 13px; margin-top: 6px; color: #666">
-                开放：{{
-                  item.open_time && item.close_time ? `${item.open_time} - ${item.close_time}` : '-'
-                }}
+              <div class="today-line" :title="labTodayText(item)">
+                <el-tag size="small" :type="labTodayTagType(item)">{{ labTodayText(item) }}</el-tag>
               </div>
               <div style="margin-top: 12px; display: flex; gap: 8px">
                 <el-button style="flex: 1" @click="handleViewEquipment(item)">查看设备</el-button>
-                <el-button style="flex: 1" type="primary" @click="handleReserve(item)">
+                <el-button
+                  style="flex: 1"
+                  type="primary"
+                  :disabled="item.status !== 1"
+                  @click="handleReserve(item)"
+                >
                   {{ item.type === 'exclusive' ? '预约实验室' : '预约座位' }}
                 </el-button>
               </div>
@@ -90,6 +93,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { getLabPageList } from '@/api/lab'
 import { LAB_TYPE_TAG_TYPE, labTypeText } from '@/utils/constants'
+import { labTodayTagType, labTodayText } from '@/utils/format'
 import { Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import router from '@/router'
@@ -138,3 +142,12 @@ onMounted(() => {
   load()
 })
 </script>
+
+<style scoped>
+.today-line {
+  margin-top: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+</style>

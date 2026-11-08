@@ -39,6 +39,10 @@
               <div v-if="row.status === 2">
                 <span class="label">拒绝原因：</span>{{ row.reason || '-' }}
               </div>
+              <div v-if="row.status === 3">
+                <span class="label">取消来源：</span>{{ cancelSourceText(row.cancel_source) }}
+                <span v-if="row.reason">（{{ row.reason }}）</span>
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -97,7 +101,13 @@
 
 <script setup>
 import { auditReservationApi, getReservationPageList } from '@/api/reservation'
-import { STATUS_OPTIONS, purposeText, statusTagType, statusText } from '@/utils/constants'
+import {
+  STATUS_OPTIONS,
+  cancelSourceText,
+  purposeText,
+  statusTagType,
+  statusText
+} from '@/utils/constants'
 import { formatEquipmentItems } from '@/utils/format'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'

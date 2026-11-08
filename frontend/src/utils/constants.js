@@ -50,3 +50,24 @@ export const LAB_TYPE_OPTIONS = Object.entries(LAB_TYPE_MAP).map(([value, label]
   value,
   label
 }))
+
+// ---- 星期（1=周一 ... 7=周日，与后端 isoweekday 一致）----
+export const WEEKDAY_MAP = {
+  1: '周一',
+  2: '周二',
+  3: '周三',
+  4: '周四',
+  5: '周五',
+  6: '周六',
+  7: '周日'
+}
+
+export const weekdayText = (weekday) => WEEKDAY_MAP[weekday] ?? '-'
+
+// ---- 取消来源（CancelSource）----
+export const CANCEL_SOURCE_MAP = {
+  student: '本人取消',
+  closure: '因临时闭馆取消'
+}
+
+export const cancelSourceText = (source) => CANCEL_SOURCE_MAP[source] ?? '-'

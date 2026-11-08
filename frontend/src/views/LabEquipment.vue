@@ -7,7 +7,12 @@
             <span>{{ lab?.name || '实验室' }}设备列表</span>
           </div>
           <div>
-            <el-button v-if="lab && lab.type === 'shared'" type="primary" @click="handleReserveLab">
+            <el-button
+              v-if="lab && lab.type === 'shared'"
+              type="primary"
+              :disabled="labDisabled"
+              @click="handleReserveLab"
+            >
               预约座位
             </el-button>
             <el-button @click="router.push('/manager/lablist')">返回实验室列表</el-button>
@@ -32,7 +37,7 @@
           <span style="margin: 0 10px">|</span>
           容纳 {{ lab.capacity }} 人
           <span style="margin: 0 10px">|</span>
-          开放：{{ lab.open_time && lab.close_time ? `${lab.open_time} - ${lab.close_time}` : '-' }}
+          <el-tag size="small" :type="labTodayTagType(lab)">{{ labTodayText(lab) }}</el-tag>
         </div>
         <div v-if="lab.type === 'exclusive'" class="exclusive-hint">
           ⓘ 独占实验室：请返回实验室列表预约整间，同一时段整间仅一份申请
@@ -73,7 +78,7 @@
         <el-table-column v-if="lab && lab.type === 'shared'" label="操作" width="100">
           <template #default="{ row }">
             <el-button
-              :disabled="!row.status"
+              :disabled="labDisabled || !row.status"
               type="primary"
               text
               bg
@@ -108,8 +113,9 @@
 <script setup>
 import { getLab } from '@/api/lab'
 import { labTypeText } from '@/utils/constants'
+import { labTodayTagType, labTodayText } from '@/utils/format'
 import { ElMessage } from 'element-plus'
-import { ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getEquipmentPageList } from '@/api/equipment'
 import ReserveDialog from '@/components/ReserveDialog.vue'
@@ -119,6 +125,7 @@ const router = useRouter()
 
 const reserveVisible = ref(false)
 const lab = ref(null)
+const labDisabled = computed(() => lab.value?.status !== 1)
 const currentEquipment = ref(null)
 const params = {
   page: 1,

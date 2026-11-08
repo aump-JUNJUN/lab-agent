@@ -47,9 +47,16 @@
           <template #default="{ row }"> {{ row.start_time }} - {{ row.end_time }} </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" show-overflow-tooltip />
-        <el-table-column label="状态" width="150">
+        <el-table-column label="状态" width="170">
           <template #default="{ row }">
             <el-tag :type="statusTagType(row.status)">{{ statusText(row.status) }}</el-tag>
+            <div
+              v-if="row.status === 3 && row.cancel_source"
+              class="cancel-source"
+              :title="row.reason || ''"
+            >
+              {{ cancelSourceText(row.cancel_source) }}
+            </div>
             <el-tooltip
               v-if="row.status === 2 && row.reason"
               :content="row.reason"
@@ -84,7 +91,13 @@
 
 <script setup>
 import { cancelReservationApi, getReservationPageList } from '@/api/reservation'
-import { STATUS_OPTIONS, purposeText, statusTagType, statusText } from '@/utils/constants'
+import {
+  STATUS_OPTIONS,
+  cancelSourceText,
+  purposeText,
+  statusTagType,
+  statusText
+} from '@/utils/constants'
 import { formatEquipmentItems } from '@/utils/format'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
@@ -136,6 +149,12 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.cancel-source {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #909399;
+  cursor: default;
+}
 .reason-ellipsis {
   margin-top: 4px;
   max-width: 130px;

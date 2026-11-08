@@ -17,6 +17,7 @@ const router = createRouter({
         { path: 'user', name: 'User', component: () => import('@/views/User.vue') },
         { path: 'lab', name: 'Lab', component: () => import('@/views/Lab.vue') },
         { path: 'equipment', name: 'Equipment', component: () => import('@/views/Equipment.vue') },
+        { path: 'closure', name: 'Closure', component: () => import('@/views/Closure.vue') },
         { path: 'lablist', name: 'LabList', component: () => import('@/views/LabList.vue') },
         {
           path: 'lab-equipment',

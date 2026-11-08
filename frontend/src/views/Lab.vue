@@ -48,8 +48,10 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="开放时间">
-          <template #default="{ row }"> {{ row.open_time }} - {{ row.close_time }} </template>
+        <el-table-column label="今日开放" width="210">
+          <template #default="{ row }">
+            <el-tag size="small" :type="labTodayTagType(row)">{{ labTodayText(row) }}</el-tag>
+          </template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="100">
           <template #default="{ row }">
@@ -58,8 +60,9 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160">
+        <el-table-column label="操作" width="240">
           <template #default="{ row }">
+            <el-button type="warning" text bg @click="handleSchedule(row)">作息</el-button>
             <el-button type="primary" text bg @click="handleEdit(row)">编辑</el-button>
             <el-button type="danger" text bg @click="handleDelete(row)">删除</el-button>
           </template>
@@ -119,22 +122,6 @@
           </el-radio-group>
           <div class="form-tip">共享：按人数累加；独占：同一时段整间仅一份有效申请</div>
         </el-form-item>
-        <el-form-item label="开放时间">
-          <el-time-picker
-            v-model="form.open_time"
-            format="HH:mm"
-            value-format="HH:mm"
-            placeholder="开始时间"
-            style="width: 140px; margin-right: 8px"
-          />
-          <el-time-picker
-            v-model="form.close_time"
-            format="HH:mm"
-            value-format="HH:mm"
-            placeholder="结束时间"
-            style="width: 140px"
-          />
-        </el-form-item>
         <el-form-item label="状态">
           <el-radio-group v-model="form.status">
             <el-radio :value="1">正常</el-radio>
@@ -147,6 +134,8 @@
         <el-button type="primary" :loading="formLoading" @click="handleSave">确定</el-button>
       </template>
     </el-dialog>
+
+    <lab-schedule-dialog v-model:visible="scheduleVisible" :lab="scheduleLab" @saved="load" />
   </div>
 </template>
 
@@ -155,6 +144,8 @@ import { Search, Plus } from '@element-plus/icons-vue'
 import { createLabApi, deleteLabApi, getLabPageList, updateLabApi } from '@/api/lab'
 import { uploadFileApi } from '@/api/file'
 import { LAB_TYPE_OPTIONS, LAB_TYPE_TAG_TYPE, labTypeText } from '@/utils/constants'
+import { labTodayTagType, labTodayText } from '@/utils/format'
+import LabScheduleDialog from '@/components/LabScheduleDialog.vue'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 const params = reactive({
@@ -166,6 +157,8 @@ const loading = ref(false)
 const tableData = ref([])
 const total = ref(0)
 const dialogVisible = ref(false)
+const scheduleVisible = ref(false)
+const scheduleLab = ref(null)
 const formRef = ref()
 const form = reactive({
   name: '',
@@ -173,8 +166,6 @@ const form = reactive({
   img: '',
   location: '',
   capacity: 1,
-  open_time: '',
-  close_time: '',
   status: 1,
   type: 'shared'
 })
@@ -196,11 +187,14 @@ const resetForm = () => {
     img: '',
     location: '',
     capacity: 20,
-    open_time: '08:00',
-    close_time: '18:00',
     status: 1,
     type: 'shared'
   })
+}
+
+const handleSchedule = (row) => {
+  scheduleLab.value = row
+  scheduleVisible.value = true
 }
 
 const handleCreate = () => {
@@ -217,8 +211,6 @@ const handleEdit = (row) => {
     img: row.img,
     location: row.location,
     capacity: row.capacity,
-    open_time: row.open_time,
-    close_time: row.close_time,
     status: row.status,
     type: row.type
   })

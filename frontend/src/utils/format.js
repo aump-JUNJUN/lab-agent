@@ -9,3 +9,25 @@ export function formatEquipmentItems(items) {
     .map((i) => `${i.equipment_name || `设备#${i.equipment_id}`} × ${i.quantity}`)
     .join('、')
 }
+
+/**
+ * 实验室今日开放文案
+ * @param {Object} lab LabResponse
+ */
+export function labTodayText(lab) {
+  if (!lab) return '-'
+  if (lab.status !== 1) return '已关闭'
+  if (lab.closure_reason_today) return `今日闭馆：${lab.closure_reason_today}`
+  if (lab.is_open_today && lab.open_time_today) {
+    return `今日开放 ${lab.open_time_today}-${lab.close_time_today}`
+  }
+  return '今日不开放'
+}
+
+/**
+ * 今日开放标签颜色
+ */
+export function labTodayTagType(lab) {
+  if (!lab || lab.status !== 1 || lab.closure_reason_today) return 'danger'
+  return lab.is_open_today ? 'success' : 'info'
+}

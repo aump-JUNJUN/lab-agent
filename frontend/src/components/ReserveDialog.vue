@@ -25,6 +25,22 @@
         :closable="false"
         style="margin-bottom: 12px"
       />
+      <el-alert
+        v-if="openStatus && !openStatus.is_open"
+        :title="openStatus.message || '当天不开放'"
+        type="error"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+      />
+      <el-alert
+        v-else-if="openStatus?.is_open"
+        :title="`当天开放：${openStatus.open_time} - ${openStatus.close_time}`"
+        type="success"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+      />
 
       <el-form-item label="用途" prop="purpose">
         <el-select v-model="form.purpose" placeholder="请选择用途" style="width: 100%">
@@ -137,12 +153,20 @@
 
     <template #footer>
       <el-button @click="emit('update:visible', false)">取消</el-button>
-      <el-button type="primary" :loading="submitting" @click="handleSubmit">确定</el-button>
+      <el-button
+        type="primary"
+        :loading="submitting || statusLoading"
+        :disabled="!canSubmit"
+        @click="handleSubmit"
+      >
+        确定
+      </el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup>
+import { getLabOpenStatus } from '@/api/lab'
 import { createReservationApi } from '@/api/reservation'
 import { getLabEquipmentList } from '@/api/equipment'
 import {
@@ -175,9 +199,13 @@ const form = reactive({
   course: '',
   date: '',
   startTime: '09:00',
-  endTime: '18:00',
+  endTime: '17:00',
   remark: ''
 })
+
+const openStatus = ref(null)
+const statusLoading = ref(false)
+const canSubmit = computed(() => !openStatus.value || openStatus.value.is_open)
 
 const courseRequired = computed(() => COURSE_REQUIRED_PURPOSES.includes(form.purpose))
 
@@ -244,9 +272,10 @@ const resetForm = () => {
     course: '',
     date: '',
     startTime: '09:00',
-    endTime: '18:00',
+    endTime: '17:00',
     remark: ''
   })
+  openStatus.value = null
   equipmentList.value = []
   selectedRows.value = []
   formRef.value?.clearValidate()
@@ -266,7 +295,37 @@ const handleOpen = async () => {
   }
 }
 
+const syncTimeRange = (status) => {
+  if (!form.startTime || form.startTime < status.open_time) {
+    form.startTime = status.open_time
+  }
+  if (!form.endTime || form.endTime > status.close_time) {
+    form.endTime = status.close_time
+  }
+}
+
+const loadOpenStatus = async () => {
+  openStatus.value = null
+  if (!props.lab?.id || !form.date) return
+  statusLoading.value = true
+  try {
+    const res = await getLabOpenStatus(props.lab.id, form.date)
+    if (res.code === 200) {
+      openStatus.value = res.data
+      if (res.data.is_open) syncTimeRange(res.data)
+    }
+  } finally {
+    statusLoading.value = false
+  }
+}
+
+watch(() => form.date, loadOpenStatus)
+
 const handleSubmit = async () => {
+  if (openStatus.value && !openStatus.value.is_open) {
+    ElMessage.warning(openStatus.value.message || '当天不开放')
+    return
+  }
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
 
