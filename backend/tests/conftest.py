@@ -30,6 +30,7 @@ from app.database import Base, SessionLocal, engine
 from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.lab_schedule import LabClosure, LabOpenSchedule
+from app.models.training import TrainingRecord
 from app.models.user import User
 from app.schemas.reservation import ReservationCreateRequest
 

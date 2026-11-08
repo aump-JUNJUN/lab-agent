@@ -55,3 +55,30 @@ class CancelSource(str, Enum):
 
     STUDENT = "student"  # 学生主动取消
     CLOSURE = "closure"  # 系统因临时闭馆取消
+
+
+class TrainingStatus(str, Enum):
+    """设备培训状态（可约查询 / 我的培训）"""
+
+    NOT_REQUIRED = "not_required"  # 设备不要求培训
+    VALID = "valid"  # 有记录覆盖查询日期
+    MISSING = "missing"  # 要求培训，但没有任何记录
+    EXPIRED = "expired"  # 有记录，但没有一条覆盖查询日期
+
+
+class ReasonCode(str, Enum):
+    """可约查询与创建申请失败共用的原因码"""
+
+    LAB_CLOSED = "LAB_CLOSED"
+    LAB_CLOSED_TEMP = "LAB_CLOSED_TEMP"
+    LAB_NOT_OPEN_TODAY = "LAB_NOT_OPEN_TODAY"
+    TIME_OUT_OF_OPEN_HOURS = "TIME_OUT_OF_OPEN_HOURS"
+    CAPACITY_EXCEEDED = "CAPACITY_EXCEEDED"
+    LAB_FULL = "LAB_FULL"
+    LAB_OCCUPIED = "LAB_OCCUPIED"
+    USER_TIME_CONFLICT = "USER_TIME_CONFLICT"
+    EQUIPMENT_MAINTENANCE = "EQUIPMENT_MAINTENANCE"
+    EQUIPMENT_QUANTITY_NOT_ENOUGH = "EQUIPMENT_QUANTITY_NOT_ENOUGH"
+    TRAINING_MISSING = "TRAINING_MISSING"
+    TRAINING_EXPIRED = "TRAINING_EXPIRED"
+    NO_SHOW_LIMIT = "NO_SHOW_LIMIT"  # 四期启用，三期只定义

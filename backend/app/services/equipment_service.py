@@ -1,8 +1,12 @@
 from operator import or_
+
+from sqlalchemy.exc import IntegrityError
+
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
 from app.models.equipment import Equipment
 from app.models.lab import Lab
+from app.models.training import TrainingRecord
 from app.schemas.equipment import (
     EquipmentResponse,
     EquipmentCreateRequest,
@@ -92,5 +96,15 @@ def delete_equipment(db: Session, equipment_id: int):
     equipment = db.query(Equipment).filter(Equipment.id == equipment_id).first()
     if not equipment:
         raise BusinessException(message="实验室设备不存在")
-    db.delete(equipment)
-    db.commit()
+    try:
+        db.query(TrainingRecord).filter(
+            TrainingRecord.equipment_id == equipment_id
+        ).delete(synchronize_session=False)
+        db.delete(equipment)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise BusinessException(message="设备已被预约引用，无法删除")
+    except Exception:
+        db.rollback()
+        raise

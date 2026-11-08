@@ -11,6 +11,7 @@ from app.models.lab import Lab
 from app.models.equipment import Equipment
 from app.models.reservation import Reservation, ReservationItem
 from app.models.lab_schedule import LabClosure, LabOpenSchedule
+from app.models.training import TrainingRecord
 from app.database import Base, engine
 from app.api import api
 from starlette.middleware.cors import CORSMiddleware

@@ -21,5 +21,11 @@ class Equipment(Base):
     )
     quantity: Mapped[int] = mapped_column(Integer, comment="数量", default=1)
     status: Mapped[int] = mapped_column(default=1, comment="状态：0-维修，1-正常")
+    require_training: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False,
+        comment="预约前须有效培训：0-否，1-是",
+    )
 
     lab: Mapped[Lab] = relationship()
