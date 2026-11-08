@@ -64,7 +64,14 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="name" label="设备名称" />
+        <el-table-column prop="name" label="设备名称">
+          <template #default="{ row }">
+            {{ row.name }}
+            <el-tag v-if="row.require_training" size="small" type="warning" style="margin-left: 6px">
+              须培训
+            </el-tag>
+          </template>
+        </el-table-column>
 
         <el-table-column prop="spec" label="型号规格" />
         <el-table-column prop="quantity" label="数量" width="80" />

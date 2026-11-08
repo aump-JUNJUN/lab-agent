@@ -45,3 +45,25 @@ export function auditReservationApi(id, status, reason = null) {
     data: { status, reason }
   })
 }
+
+/**
+ * 可约查询
+ * @param {{
+ *   date: String,
+ *   start_time: String,
+ *   end_time: String,
+ *   people_count?: Number,
+ *   lab_id?: Number,
+ *   lab_keywords?: String,
+ *   equipment_keywords?: String,
+ *   page?: Number,
+ *   page_size?: Number
+ * }} params
+ */
+export function getAvailability(params) {
+  return request({
+    url: '/api/reservation/availability',
+    method: 'get',
+    params
+  })
+}

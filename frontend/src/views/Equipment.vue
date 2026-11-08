@@ -59,6 +59,12 @@
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="须培训" width="90">
+          <template #default="{ row }">
+            <el-tag v-if="row.require_training" type="warning" size="small">须培训</el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="160">
           <template #default="{ row }">
             <el-button type="primary" text bg @click="handleEdit(row)">编辑</el-button>
@@ -128,6 +134,10 @@
             <el-radio :value="0">维修</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="须有效培训">
+          <el-switch v-model="form.require_training" />
+          <span class="form-hint">开启后，学生预约该设备须有覆盖预约日期的培训记录</span>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -169,7 +179,8 @@ const form = reactive({
   img: '',
   spec: '',
   quantity: 1,
-  status: 1
+  status: 1,
+  require_training: false
 })
 const formLoading = ref(false)
 
@@ -188,7 +199,8 @@ const resetForm = () => {
     img: '',
     spec: '',
     quantity: 1,
-    status: 1
+    status: 1,
+    require_training: false
   })
 }
 
@@ -207,7 +219,8 @@ const handleEdit = (row) => {
     img: row.img,
     spec: row.spec,
     quantity: row.quantity,
-    status: row.status
+    status: row.status,
+    require_training: !!row.require_training
   })
   dialogVisible.value = true
 }
@@ -300,6 +313,11 @@ onMounted(() => {
   width: 130px;
   height: 130px;
   display: block;
+}
+.form-hint {
+  margin-left: 8px;
+  color: #999;
+  font-size: 12px;
 }
 </style>
 <style>

@@ -41,6 +41,14 @@
         show-icon
         style="margin-bottom: 12px"
       />
+      <el-alert
+        v-if="availability && !availability.available && (!openStatus || openStatus.is_open)"
+        :title="labBlockedText"
+        type="error"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+      />
 
       <el-form-item label="用途" prop="purpose">
         <el-select v-model="form.purpose" placeholder="请选择用途" style="width: 100%">
@@ -57,6 +65,9 @@
         <el-input-number v-model="form.people_count" :min="1" :max="peopleMax" />
         <span v-if="lab" style="margin-left: 8px; color: #999; font-size: 12px">
           实验室容量 {{ lab.capacity }} 人
+        </span>
+        <span v-if="availability" style="margin-left: 8px; color: #999; font-size: 12px">
+          该时段剩余 {{ availability.remaining_seats }} 个座位
         </span>
       </el-form-item>
 
@@ -111,12 +122,33 @@
             row-key="id"
             max-height="240"
             empty-text="该实验室暂无设备"
-            v-loading="equipmentLoading"
+            v-loading="equipmentLoading || availabilityLoading"
             style="width: 100%"
             @selection-change="handleSelectionChange"
           >
             <el-table-column type="selection" width="48" :selectable="isSelectable" />
-            <el-table-column prop="name" label="设备名称" />
+            <el-table-column prop="name" label="设备名称" min-width="140">
+              <template #default="{ row }">
+                <div>{{ row.name }}</div>
+                <div style="margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap">
+                  <el-tag v-if="row.require_training" size="small" type="warning">须培训</el-tag>
+                  <el-tag
+                    v-if="row.availability && row.require_training"
+                    size="small"
+                    :type="trainingStatusTagType(row.availability.training_status)"
+                  >
+                    {{ trainingStatusText(row.availability.training_status) }}
+                  </el-tag>
+                  <el-tooltip
+                    v-if="row.availability && !row.availability.available"
+                    :content="equipmentReason(row)"
+                    placement="top"
+                  >
+                    <el-tag size="small" type="danger">不可约</el-tag>
+                  </el-tooltip>
+                </div>
+              </template>
+            </el-table-column>
             <el-table-column prop="spec" label="型号规格" />
             <el-table-column label="状态" width="80">
               <template #default="{ row }">
@@ -126,12 +158,18 @@
               </template>
             </el-table-column>
             <el-table-column prop="quantity" label="档案数量" width="90" />
+            <el-table-column label="本时段剩余" width="100">
+              <template #default="{ row }">
+                <span v-if="row.availability">{{ row.availability.remaining_quantity }}</span>
+                <span v-else>-</span>
+              </template>
+            </el-table-column>
             <el-table-column label="使用数量" width="130">
               <template #default="{ row }">
                 <el-input-number
                   v-model="row.usedQuantity"
                   :min="1"
-                  :max="row.quantity"
+                  :max="quantityMax(row)"
                   size="small"
                   :disabled="!isSelected(row)"
                 />
@@ -155,7 +193,7 @@
       <el-button @click="emit('update:visible', false)">取消</el-button>
       <el-button
         type="primary"
-        :loading="submitting || statusLoading"
+        :loading="submitting || statusLoading || availabilityLoading"
         :disabled="!canSubmit"
         @click="handleSubmit"
       >
@@ -167,13 +205,15 @@
 
 <script setup>
 import { getLabOpenStatus } from '@/api/lab'
-import { createReservationApi } from '@/api/reservation'
+import { createReservationApi, getAvailability } from '@/api/reservation'
 import { getLabEquipmentList } from '@/api/equipment'
 import {
   COURSE_REQUIRED_PURPOSES,
   LAB_TYPE_TAG_TYPE,
   PURPOSE_OPTIONS,
-  labTypeText
+  labTypeText,
+  trainingStatusTagType,
+  trainingStatusText
 } from '@/utils/constants'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
@@ -205,7 +245,10 @@ const form = reactive({
 
 const openStatus = ref(null)
 const statusLoading = ref(false)
-const canSubmit = computed(() => !openStatus.value || openStatus.value.is_open)
+const availability = ref(null)
+const availabilityLoading = ref(false)
+let availabilityTimer = null
+let availabilitySeq = 0
 
 const courseRequired = computed(() => COURSE_REQUIRED_PURPOSES.includes(form.purpose))
 
@@ -234,8 +277,36 @@ watch(
   () => formRef.value?.clearValidate('course')
 )
 
-const isSelectable = (row) => row.status === 1
+const isSelectable = (row) => {
+  if (row.status !== 1) return false
+  if (!row.availability) return true
+  return row.availability.available
+}
 const isSelected = (row) => selectedRows.value.some((r) => r.id === row.id)
+
+const quantityMax = (row) => {
+  if (row.availability) return Math.max(1, row.availability.remaining_quantity)
+  return row.quantity
+}
+
+const equipmentReason = (row) => {
+  const reasons = row.availability?.reasons || []
+  return reasons.map((item) => item.message).join('；') || '该设备该时段不可约'
+}
+
+const labBlockedText = computed(() => {
+  const reasons = availability.value?.reasons || []
+  return reasons.map((item) => item.message).join('；') || '该时段不可约'
+})
+
+const canSubmit = computed(() => {
+  if (openStatus.value && !openStatus.value.is_open) return false
+  if (availabilityLoading.value) return false
+  if (availability.value && !availability.value.available) return false
+  return selectedRows.value.every(
+    (row) => isSelectable(row) && row.usedQuantity >= 1 && row.usedQuantity <= quantityMax(row)
+  )
+})
 
 const handleSelectionChange = (rows) => {
   selectedRows.value = rows
@@ -276,6 +347,10 @@ const resetForm = () => {
     remark: ''
   })
   openStatus.value = null
+  clearTimeout(availabilityTimer)
+  availabilitySeq++
+  availability.value = null
+  availabilityLoading.value = false
   equipmentList.value = []
   selectedRows.value = []
   formRef.value?.clearValidate()
@@ -321,9 +396,84 @@ const loadOpenStatus = async () => {
 
 watch(() => form.date, loadOpenStatus)
 
+const applyAvailability = (labResult) => {
+  availability.value = labResult
+  const byId = new Map((labResult?.equipments || []).map((item) => [item.equipment_id, item]))
+  equipmentList.value.forEach((row) => {
+    row.availability = byId.get(row.id) || null
+    if (row.availability) {
+      const max = Math.max(1, row.availability.remaining_quantity)
+      if (row.usedQuantity > max) row.usedQuantity = max
+    }
+  })
+  nextTick(reconcileSelection)
+}
+
+const reconcileSelection = () => {
+  const table = equipmentTableRef.value
+  if (!table) return
+  const rows = table.getSelectionRows() || []
+  rows.forEach((row) => {
+    if (!isSelectable(row)) table.toggleRowSelection(row, false)
+  })
+}
+
+const queryAvailability = async () => {
+  const seq = ++availabilitySeq
+  if (!props.lab?.id || !form.date || !form.startTime || !form.endTime) {
+    availability.value = null
+    equipmentList.value.forEach((row) => {
+      row.availability = null
+    })
+    availabilityLoading.value = false
+    return
+  }
+  if (form.endTime <= form.startTime) {
+    availability.value = null
+    availabilityLoading.value = false
+    equipmentList.value.forEach((row) => {
+      row.availability = null
+    })
+    return
+  }
+  availabilityLoading.value = true
+  try {
+    const res = await getAvailability({
+      date: form.date,
+      start_time: form.startTime,
+      end_time: form.endTime,
+      people_count: form.people_count,
+      lab_id: props.lab.id,
+      page: 1,
+      page_size: 20
+    })
+    if (seq !== availabilitySeq) return
+    if (res.code === 200) {
+      applyAvailability(res.data?.list?.[0] || null)
+    } else {
+      applyAvailability(null)
+    }
+  } catch {
+    if (seq === availabilitySeq) applyAvailability(null)
+  } finally {
+    if (seq === availabilitySeq) availabilityLoading.value = false
+  }
+}
+
+const scheduleAvailability = () => {
+  clearTimeout(availabilityTimer)
+  availabilityTimer = setTimeout(queryAvailability, 300)
+}
+
+watch(() => [form.date, form.startTime, form.endTime, form.people_count], scheduleAvailability)
+
 const handleSubmit = async () => {
   if (openStatus.value && !openStatus.value.is_open) {
     ElMessage.warning(openStatus.value.message || '当天不开放')
+    return
+  }
+  if (availability.value && !availability.value.available) {
+    ElMessage.warning(labBlockedText.value)
     return
   }
   const valid = await formRef.value.validate().catch(() => false)
@@ -335,9 +485,14 @@ const handleSubmit = async () => {
   }
 
   const rows = equipmentTableRef.value?.getSelectionRows() || []
-  const invalid = rows.find((r) => !r.usedQuantity || r.usedQuantity < 1)
+  const blocked = rows.find((row) => !isSelectable(row))
+  if (blocked) {
+    ElMessage.warning(equipmentReason(blocked))
+    return
+  }
+  const invalid = rows.find((row) => !row.usedQuantity || row.usedQuantity > quantityMax(row))
   if (invalid) {
-    ElMessage.warning(`请填写设备「${invalid.name}」的使用数量`)
+    ElMessage.warning(`设备「${invalid.name}」使用数量超过该时段剩余`)
     return
   }
 

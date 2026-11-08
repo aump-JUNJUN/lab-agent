@@ -71,3 +71,20 @@ export const CANCEL_SOURCE_MAP = {
 }
 
 export const cancelSourceText = (source) => CANCEL_SOURCE_MAP[source] ?? '-'
+
+// ---- 培训状态（TrainingStatus）----
+export const TRAINING_STATUS_MAP = {
+  not_required: { text: '无需培训', type: 'info' },
+  valid: { text: '培训有效', type: 'success' },
+  missing: { text: '缺少培训', type: 'danger' },
+  expired: { text: '培训过期', type: 'danger' }
+}
+
+export const trainingStatusText = (status) => TRAINING_STATUS_MAP[status]?.text ?? '-'
+export const trainingStatusTagType = (status) => TRAINING_STATUS_MAP[status]?.type ?? 'info'
+
+// 管理员培训列表的筛选值：missing 不是记录状态，不能作为筛选项
+export const TRAINING_FILTER_OPTIONS = [
+  { value: 'valid', label: '有效' },
+  { value: 'expired', label: '已过期' }
+]

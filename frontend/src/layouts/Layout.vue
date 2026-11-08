@@ -67,6 +67,10 @@
               <el-icon><Setting /></el-icon>
               <span>设备列表管理</span>
             </el-menu-item>
+            <el-menu-item index="/manager/training" v-if="userInfo?.role === 'admin'">
+              <el-icon><Medal /></el-icon>
+              <span>培训记录</span>
+            </el-menu-item>
             <el-menu-item index="/manager/audit-reservation" v-if="userInfo?.role === 'admin'">
               <el-icon><DocumentChecked /></el-icon>
               <span>预约审核</span>
@@ -98,7 +102,8 @@ import {
   Tickets,
   DocumentChecked,
   ChatDotRound,
-  Calendar
+  Calendar,
+  Medal
 } from '@element-plus/icons-vue'
 
 const { userInfo } = useUser()
