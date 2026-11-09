@@ -33,6 +33,16 @@ export function cancelReservationApi(id) {
 }
 
 /**
+ * 签到。只能签自己的已通过预约
+ */
+export function checkInReservation(id) {
+  return request({
+    url: `/api/reservation/${id}/check-in`,
+    method: 'put'
+  })
+}
+
+/**
  * 审核预约
  * @param {Number} id 预约 id
  * @param {Number} status 1-通过 / 2-拒绝

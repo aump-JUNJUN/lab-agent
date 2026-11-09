@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.common.enums import Purpose
@@ -44,6 +46,7 @@ class ReservationResponse(BaseModel):
     reason: str | None = None
     cancel_source: str | None = None
     status: int
+    check_in_time: datetime | None = None
     items: list[ReservationItemResponse] = []
     remaining_seats: int | None = None
 

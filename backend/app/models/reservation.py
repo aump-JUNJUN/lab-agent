@@ -1,4 +1,6 @@
-from sqlalchemy import ForeignKey, Integer, String, UniqueConstraint
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -50,6 +52,11 @@ class Reservation(Base):
         comment="预约状态 0待审核，1已通过，2已拒绝，3已取消，4已过期，5使用中，6已完成，7爽约",
         nullable=False,
         default=0,
+    )
+    check_in_time: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        comment="签到时间",
+        nullable=True,
     )
 
     user: Mapped[User] = relationship()

@@ -39,3 +39,7 @@ def today_str() -> str:
 
 def current_time_str() -> str:
     return datetime.now().strftime("%H:%M")
+
+
+def current_datetime() -> datetime:
+    return datetime.now()

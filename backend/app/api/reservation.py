@@ -91,3 +91,14 @@ def audit_reservation(
         db, reservation_id, data.status, data.reason
     )
     return Response.success()
+
+
+@router.put("/{reservation_id}/check-in")
+def check_in_reservation(
+    reservation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """签到。登录用户可调用，只能签到自己的预约"""
+    reservation_service.check_in_reservation(db, current_user, reservation_id)
+    return Response.success()

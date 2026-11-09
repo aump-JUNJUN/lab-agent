@@ -15,7 +15,11 @@ class ReservationStatus(IntEnum):
 
 
 # 占位状态：参与占用计算的申请（M2 R10）
-OCCUPYING_STATUSES = (ReservationStatus.PENDING, ReservationStatus.APPROVED)
+OCCUPYING_STATUSES = (
+    ReservationStatus.PENDING,
+    ReservationStatus.APPROVED,
+    ReservationStatus.IN_USE,
+)
 
 
 class Purpose(str, Enum):

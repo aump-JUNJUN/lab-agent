@@ -64,12 +64,23 @@
             >
               <div class="reason-ellipsis">{{ row.reason }}</div>
             </el-tooltip>
+            <div v-if="row.check_in_time" class="check-in-time">
+              签到时间：{{ formatCheckInTime(row.check_in_time) }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="100">
           <template #default="{ row }">
             <el-button v-if="row.status === 0" type="danger" text bg @click="handleCancel(row)">
               取消
+            </el-button>
+            <el-button
+              v-if="canCheckIn(row)"
+              type="success"
+              size="small"
+              @click="handleCheckIn(row)"
+            >
+              签到
             </el-button>
           </template>
         </el-table-column>
@@ -90,7 +101,7 @@
 </template>
 
 <script setup>
-import { cancelReservationApi, getReservationPageList } from '@/api/reservation'
+import { cancelReservationApi, checkInReservation, getReservationPageList } from '@/api/reservation'
 import {
   STATUS_OPTIONS,
   cancelSourceText,
@@ -99,8 +110,14 @@ import {
   statusText
 } from '@/utils/constants'
 import { formatEquipmentItems } from '@/utils/format'
-import { ref, reactive, onMounted } from 'vue'
+import { useUser } from '@/utils/user'
+import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
+
+const CHECKIN_WINDOW_MINUTES = 15
+const { userInfo } = useUser()
+const now = ref(Date.now())
+let timer = null
 
 const loading = ref(false)
 const tableData = ref([])
@@ -143,8 +160,47 @@ const handleSearch = () => {
   load()
 }
 
+const checkInStart = (row) => new Date(`${row.date}T${row.start_time}:00`).getTime()
+
+const checkInDeadline = (row) => {
+  const start = checkInStart(row)
+  const end = new Date(`${row.date}T${row.end_time}:00`).getTime()
+  return Math.min(start + CHECKIN_WINDOW_MINUTES * 60 * 1000, end)
+}
+
+const canCheckIn = (row) => {
+  return (
+    row.user_id === userInfo.value?.id &&
+    row.status === 1 &&
+    now.value >= checkInStart(row) &&
+    now.value <= checkInDeadline(row)
+  )
+}
+
+const formatCheckInTime = (value) => String(value).replace('T', ' ').slice(0, 16)
+
+const handleCheckIn = async (row) => {
+  try {
+    await ElMessageBox.confirm('确认已到场并签到？', '签到确认', { type: 'warning' })
+  } catch {
+    return
+  }
+  const res = await checkInReservation(row.id)
+  if (res.code === 200) {
+    ElMessage.success('签到成功')
+    load()
+  }
+}
+
 onMounted(() => {
   load()
+  timer = setInterval(() => {
+    now.value = Date.now()
+  }, 30 * 1000)
+})
+
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
 })
 </script>
 
@@ -154,6 +210,11 @@ onMounted(() => {
   font-size: 12px;
   color: #909399;
   cursor: default;
+}
+.check-in-time {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #67c23a;
 }
 .reason-ellipsis {
   margin-top: 4px;

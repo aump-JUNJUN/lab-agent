@@ -1,6 +1,7 @@
 import asyncio
+from datetime import datetime, timedelta
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.common.enums import (
@@ -25,7 +26,17 @@ from app.schemas.reservation import (
 )
 from app.services import lab_schedule_service, reservation_rules, training_service
 from app.services.reservation_rules import RuleIssue
-from app.utils.datetime_utils import current_time_str, is_valid_date, is_valid_time, today_str
+from app.utils.datetime_utils import (
+    current_datetime,
+    current_time_str,
+    is_valid_date,
+    is_valid_time,
+    parse_date,
+    parse_time,
+    today_str,
+)
+
+CHECKIN_WINDOW_MINUTES = 15
 
 
 def get_reservation_page_list(
@@ -271,6 +282,64 @@ def audit_reservation(db: Session, reservation_id: int, status: int, reason: str
         reason = None
     item.status = status
     item.reason = reason
+    db.commit()
+
+
+def _checkin_deadline(item: Reservation) -> datetime:
+    date = parse_date(item.date)
+    start = datetime.combine(date, parse_time(item.start_time))
+    end = datetime.combine(date, parse_time(item.end_time))
+    return min(start + timedelta(minutes=CHECKIN_WINDOW_MINUTES), end)
+
+
+def check_in_reservation(
+    db: Session,
+    current_user: User,
+    reservation_id: int,
+):
+    item = db.query(Reservation).filter(Reservation.id == reservation_id).first()
+    if not item:
+        raise BusinessException(message="预约记录不存在")
+
+    if item.user_id != current_user.id:
+        raise BusinessException(message="无权限", code=403)
+
+    if item.status != ReservationStatus.APPROVED:
+        raise BusinessException(message="当前状态无法签到")
+
+    now = current_datetime()
+    item_date = parse_date(item.date)
+
+    if item_date != now.date():
+        if item_date > now.date():
+            raise BusinessException(message="未到签到日期")
+        raise BusinessException(message="已超过签到日期")
+
+    start = datetime.combine(item_date, parse_time(item.start_time))
+    deadline = _checkin_deadline(item)
+
+    if now < start:
+        raise BusinessException(message="未到签到时间")
+    if now > deadline:
+        raise BusinessException(message="已超过签到时间，不能签到")
+
+    result = db.execute(
+        update(Reservation)
+        .where(
+            Reservation.id == reservation_id,
+            Reservation.status == ReservationStatus.APPROVED,
+        )
+        .values(
+            status=ReservationStatus.IN_USE,
+            check_in_time=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    if result.rowcount != 1:
+        db.rollback()
+        raise BusinessException(message="当前状态无法签到")
+
     db.commit()
 
 
