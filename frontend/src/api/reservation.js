@@ -56,6 +56,19 @@ export function checkOutReservation(id, data) {
 }
 
 /**
+ * 核销单条爽约
+ * @param {Number} id
+ * @param {String} reason
+ */
+export function voidNoShowReservation(id, reason) {
+  return request({
+    url: `/api/reservation/${id}/void-no-show`,
+    method: 'put',
+    data: { reason }
+  })
+}
+
+/**
  * 审核预约
  * @param {Number} id 预约 id
  * @param {Number} status 1-通过 / 2-拒绝

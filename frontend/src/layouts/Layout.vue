@@ -75,6 +75,10 @@
               <el-icon><DocumentChecked /></el-icon>
               <span>预约审核</span>
             </el-menu-item>
+            <el-menu-item index="/manager/no-show" v-if="userInfo?.role === 'admin'">
+              <el-icon><Warning /></el-icon>
+              <span>爽约管理</span>
+            </el-menu-item>
             <el-menu-item index="/manager/user" v-if="userInfo?.role === 'admin'">
               <el-icon><User /></el-icon>
               <span>用户管理</span>
@@ -103,7 +107,8 @@ import {
   DocumentChecked,
   ChatDotRound,
   Calendar,
-  Medal
+  Medal,
+  Warning
 } from '@element-plus/icons-vue'
 
 const { userInfo } = useUser()

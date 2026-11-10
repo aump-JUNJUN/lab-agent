@@ -10,7 +10,12 @@ from app.models.lab import Lab
 from app.models.reservation import Reservation
 from app.models.user import User
 from app.schemas.availability import EquipmentAvailability, LabAvailability, ReasonItem
-from app.services import lab_schedule_service, reservation_rules, training_service
+from app.services import (
+    lab_schedule_service,
+    no_show_service,
+    reservation_rules,
+    training_service,
+)
 from app.services.reservation_rules import RuleIssue
 from app.utils.datetime_utils import current_time_str, is_valid_date, is_valid_time, today_str
 
@@ -51,6 +56,12 @@ def get_availability(
             return PageResponse(list=[], total=0)
         lab_ids = [lab.id for lab in labs]
 
+    no_show_issue = reservation_rules.no_show_limit_issue(
+        no_show_service.get_no_show_count(db, current_user.id)
+    )
+    if no_show_issue:
+        return _blocked_by_no_show(labs, no_show_issue, page, page_size)
+
     equipment_by_lab = defaultdict(list)
     for equipment in equipments:
         if equipment.lab_id in lab_ids:
@@ -87,6 +98,32 @@ def get_availability(
         for lab in labs
     ]
     results.sort(key=lambda item: (not item.available, -item.remaining_seats, item.lab_id))
+    total = len(results)
+    start = (page - 1) * page_size
+    return PageResponse(list=results[start : start + page_size], total=total)
+
+
+def _blocked_by_no_show(
+    labs,
+    issue: RuleIssue,
+    page: int,
+    page_size: int,
+) -> PageResponse:
+    results = [
+        LabAvailability(
+            lab_id=lab.id,
+            lab_name=lab.name,
+            lab_type=lab.type,
+            capacity=lab.capacity,
+            available=False,
+            remaining_seats=0,
+            open_time=None,
+            close_time=None,
+            reasons=[_to_reason(issue)],
+            equipments=[],
+        )
+        for lab in labs
+    ]
     total = len(results)
     start = (page - 1) * page_size
     return PageResponse(list=results[start : start + page_size], total=total)

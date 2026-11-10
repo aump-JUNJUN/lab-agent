@@ -20,6 +20,8 @@ class Reservation(Base):
     __tablename__ = "reservations"
     __table_args__ = (
         Index("idx_reservation_scan", "status", "date", "start_time"),
+        Index("idx_reservation_no_show", "user_id", "status", "no_show_voided", "date"),
+        Index("idx_reservation_voided_by", "voided_by"),
         {"comment": "预约信息"},
     )
 
@@ -84,9 +86,25 @@ class Reservation(Base):
         nullable=False,
         default=0,
     )
+    no_show_voided: Mapped[int] = mapped_column(
+        Integer,
+        comment="爽约是否已核销：0-否，1-是",
+        nullable=False,
+        default=0,
+    )
+    void_reason: Mapped[str | None] = mapped_column(
+        String(255), comment="爽约核销原因", nullable=True
+    )
+    voided_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), comment="核销人", nullable=True
+    )
+    voided_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="核销时间", nullable=True
+    )
 
-    user: Mapped[User] = relationship()
+    user: Mapped[User] = relationship(foreign_keys=[user_id])
     lab: Mapped[Lab] = relationship()
+    voided_by_user: Mapped[User | None] = relationship(foreign_keys=[voided_by])
     items: Mapped[list["ReservationItem"]] = relationship(
         back_populates="reservation", cascade="all, delete-orphan"
     )

@@ -74,6 +74,13 @@
               {{ row.usage_note }}
             </div>
             <div v-if="row.auto_closed === 1" class="auto-closed">超时未签退，系统自动结束</div>
+            <div
+              v-if="row.status === 7 && row.no_show_voided === 1"
+              class="voided"
+              :title="row.void_reason || ''"
+            >
+              已核销<span v-if="row.void_reason">：{{ row.void_reason }}</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="120">
@@ -273,7 +280,8 @@ onBeforeUnmount(() => {
   color: #67c23a;
 }
 .usage-note,
-.auto-closed {
+.auto-closed,
+.voided {
   margin-top: 4px;
   max-width: 150px;
   overflow: hidden;

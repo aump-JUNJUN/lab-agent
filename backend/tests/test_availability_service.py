@@ -369,4 +369,5 @@ def test_query_count_does_not_grow_with_labs(db, student, make_equipment):
     smaller = count_selects(2)
     build(4)
     larger = count_selects(4)
-    assert smaller == larger == 8
+    # 实验室/设备/开放状态/占用/同人冲突/培训/爽约计数：与实验室数量无关
+    assert smaller == larger == 9

@@ -50,6 +50,11 @@ class ReservationResponse(BaseModel):
     check_out_time: datetime | None = None
     usage_note: str | None = None
     auto_closed: int = 0
+    no_show_voided: int = 0
+    void_reason: str | None = None
+    voided_by: int | None = None
+    voided_by_name: str | None = None
+    voided_at: datetime | None = None
     items: list[ReservationItemResponse] = []
     remaining_seats: int | None = None
 
@@ -58,6 +63,10 @@ class ReservationResponse(BaseModel):
 
 class CheckOutReservationRequest(BaseModel):
     usage_note: str | None = None
+
+
+class VoidNoShowRequest(BaseModel):
+    reason: str
 
 
 class AuditReservationRequest(BaseModel):

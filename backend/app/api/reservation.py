@@ -9,8 +9,9 @@ from app.schemas.reservation import (
     AuditReservationRequest,
     CheckOutReservationRequest,
     ReservationCreateRequest,
+    VoidNoShowRequest,
 )
-from app.services import availability_service, reservation_service
+from app.services import availability_service, no_show_service, reservation_service
 
 router = APIRouter(prefix="/reservation", tags=["预约相关接口"])
 
@@ -20,12 +21,13 @@ def get_reservation_page_list(
     page: int = 1,
     page_size: int = 10,
     status: int | None = None,
+    no_show_voided: int | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """分页查询预约。登录用户可调用；普通用户只能看到自己的记录"""
     res = reservation_service.get_reservation_page_list(
-        db, current_user, page, page_size, status
+        db, current_user, page, page_size, status, no_show_voided
     )
     return Response.success(data=res)
 
@@ -123,3 +125,20 @@ def check_out_reservation(
         data.usage_note if data else None,
     )
     return Response.success()
+
+
+@router.put("/{reservation_id}/void-no-show")
+def void_no_show(
+    reservation_id: int,
+    data: VoidNoShowRequest,
+    current_user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """核销单条爽约。仅管理员可调用"""
+    no_show_service.void_no_show(
+        db,
+        current_user,
+        reservation_id,
+        data.reason,
+    )
+    return Response.success(message="核销成功")

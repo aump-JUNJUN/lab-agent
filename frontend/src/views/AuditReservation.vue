@@ -58,6 +58,19 @@
               <div v-if="row.status === 7">
                 <span class="label">结果：</span>爽约
               </div>
+              <div v-if="row.status === 7">
+                <span class="label">核销状态：</span>
+                {{ row.no_show_voided === 1 ? '已核销' : '未核销' }}
+              </div>
+              <div v-if="row.void_reason">
+                <span class="label">核销原因：</span>{{ row.void_reason }}
+              </div>
+              <div v-if="row.voided_by_name">
+                <span class="label">核销人：</span>{{ row.voided_by_name }}
+              </div>
+              <div v-if="row.voided_at">
+                <span class="label">核销时间：</span>{{ formatDateTime(row.voided_at) }}
+              </div>
             </div>
           </template>
         </el-table-column>

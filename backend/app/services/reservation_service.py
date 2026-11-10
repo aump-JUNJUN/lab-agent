@@ -25,7 +25,12 @@ from app.schemas.reservation import (
     ReservationItemResponse,
     ReservationResponse,
 )
-from app.services import lab_schedule_service, reservation_rules, training_service
+from app.services import (
+    lab_schedule_service,
+    no_show_service,
+    reservation_rules,
+    training_service,
+)
 from app.services.reservation_rules import RuleIssue
 from app.utils.datetime_utils import (
     current_datetime,
@@ -48,15 +53,22 @@ def get_reservation_page_list(
     page: int,
     page_size: int,
     status: int | None = None,
+    no_show_voided: int | None = None,
 ):
     """查询预约的记录"""
     query = db.query(Reservation).options(
-        selectinload(Reservation.items).selectinload(ReservationItem.equipment)
+        selectinload(Reservation.items).selectinload(ReservationItem.equipment),
+        selectinload(Reservation.voided_by_user),
     )
     if current_user.role != "admin":
         query = query.filter(Reservation.user_id == current_user.id)
     if status is not None:
         query = query.filter(Reservation.status == status)
+    if no_show_voided is not None:
+        query = query.filter(
+            Reservation.status == ReservationStatus.NO_SHOW,
+            Reservation.no_show_voided == no_show_voided,
+        )
     total = query.count()
     items = (
         query.order_by(Reservation.id.desc())
@@ -69,6 +81,9 @@ def get_reservation_page_list(
         res = ReservationResponse.model_validate(item)
         res.user_name = item.user.name if item.user else None
         res.lab_name = item.lab.name if item.lab else None
+        res.voided_by_name = (
+            item.voided_by_user.name if item.voided_by_user else None
+        )
         details = []
         for detail in item.items:
             row = ReservationItemResponse.model_validate(detail)
@@ -138,6 +153,12 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
         raise BusinessException(message="预约的结束时间不能小于开始时间")
     if data.date == current_date and data.start_time < current_time:
         raise BusinessException(message="预约开始时间不能小于当前的时间")
+
+    _raise_issue(
+        reservation_rules.no_show_limit_issue(
+            no_show_service.get_no_show_count(db, current_user.id)
+        )
+    )
 
     lab = db.query(Lab).filter(Lab.id == data.lab_id).first()
     if not lab:

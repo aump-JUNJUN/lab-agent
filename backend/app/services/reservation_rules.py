@@ -1,7 +1,13 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.common.enums import LabType, ReasonCode, TrainingStatus
+from app.common.enums import (
+    NO_SHOW_LIMIT,
+    NO_SHOW_WINDOW_DAYS,
+    LabType,
+    ReasonCode,
+    TrainingStatus,
+)
 from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.reservation import Reservation
@@ -134,6 +140,16 @@ def equipment_quantity_issue(
                 "remaining": remaining,
                 "requested": requested,
             },
+        )
+    return None
+
+
+def no_show_limit_issue(no_show_count: int) -> RuleIssue | None:
+    if no_show_count >= NO_SHOW_LIMIT:
+        return RuleIssue(
+            ReasonCode.NO_SHOW_LIMIT.value,
+            f"近 {NO_SHOW_WINDOW_DAYS} 天内未核销爽约已达 {NO_SHOW_LIMIT} 次，暂时不能预约",
+            {"no_show_count": no_show_count, "limit": NO_SHOW_LIMIT},
         )
     return None
 

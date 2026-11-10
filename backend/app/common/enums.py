@@ -21,6 +21,10 @@ OCCUPYING_STATUSES = (
     ReservationStatus.IN_USE,
 )
 
+# 四期第三轮：近 90 天滚动统计，未核销爽约达到 2 次限制新申请
+NO_SHOW_LIMIT = 2
+NO_SHOW_WINDOW_DAYS = 90
+
 
 class Purpose(str, Enum):
     """申请用途（字符串枚举，DB 存值本身）"""
@@ -85,4 +89,4 @@ class ReasonCode(str, Enum):
     EQUIPMENT_QUANTITY_NOT_ENOUGH = "EQUIPMENT_QUANTITY_NOT_ENOUGH"
     TRAINING_MISSING = "TRAINING_MISSING"
     TRAINING_EXPIRED = "TRAINING_EXPIRED"
-    NO_SHOW_LIMIT = "NO_SHOW_LIMIT"  # 四期启用，三期只定义
+    NO_SHOW_LIMIT = "NO_SHOW_LIMIT"  # 四期第三轮启用
