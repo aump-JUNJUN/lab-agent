@@ -43,6 +43,21 @@
                 <span class="label">取消来源：</span>{{ cancelSourceText(row.cancel_source) }}
                 <span v-if="row.reason">（{{ row.reason }}）</span>
               </div>
+              <div v-if="row.check_in_time">
+                <span class="label">签到时间：</span>{{ formatDateTime(row.check_in_time) }}
+              </div>
+              <div v-if="row.check_out_time">
+                <span class="label">签退时间：</span>{{ formatDateTime(row.check_out_time) }}
+              </div>
+              <div v-if="row.usage_note">
+                <span class="label">使用备注：</span>{{ row.usage_note }}
+              </div>
+              <div v-if="row.auto_closed === 1">
+                <span class="label">收口方式：</span>超时未签退，系统自动结束
+              </div>
+              <div v-if="row.status === 7">
+                <span class="label">结果：</span>爽约
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -171,6 +186,8 @@ const handleReject = (row) => {
     })
     .catch(() => {})
 }
+
+const formatDateTime = (value) => String(value).replace('T', ' ').slice(0, 16)
 
 const handleSearch = () => {
   params.page = 1

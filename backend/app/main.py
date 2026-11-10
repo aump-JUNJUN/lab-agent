@@ -27,6 +27,17 @@ from app.services import kb_service, reservation_service
 Base.metadata.create_all(bind=engine)  # 自动帮我们创数据库表
 
 
+
+"""
+lifespan 生命周期管理中的钩子
+1. 启动项目时，执行 kb_service.warmup
+2. 启动项目时，执行 reservation_service.run_reservation_scan
+3. 关闭项目时，取消 reservation_service.run_reservation_scan
+4. 关闭项目时，等待 reservation_service.run_reservation_scan 完成
+5. 关闭项目时，取消 kb_service.warmup
+6. 关闭项目时，等待 kb_service.warmup 完成
+"""
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
@@ -34,8 +45,8 @@ async def lifespan(app: FastAPI):
     except Exception:
         traceback.print_exc()
     # 启动项目开启异步的扫描任务
-    task = asyncio.create_task(reservation_service.run_expire_scan())
-    try:
+    task = asyncio.create_task(reservation_service.run_reservation_scan())
+    try:  #仅仅是上了一层保护壳的内容呀，真正要做的事情是在finally中完成的
         yield
     finally:
         task.cancel()  # 关闭项目同时取消异步任务

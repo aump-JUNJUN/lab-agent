@@ -169,14 +169,18 @@ CREATE TABLE `reservations` (
   `cancel_source` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '取消来源：student-学生主动取消，closure-系统闭馆取消',
   `status` int NOT NULL DEFAULT 0 COMMENT '预约状态 0待审核，1已通过，2已拒绝，3已取消，4已过期，5使用中，6已完成，7爽约',
   `check_in_time` datetime NULL COMMENT '签到时间',
+  `check_out_time` datetime NULL COMMENT '签退时间',
+  `usage_note` varchar(255) NULL COMMENT '使用备注/自动收口说明',
+  `auto_closed` int NOT NULL DEFAULT 0 COMMENT '是否超时自动收口：0-否，1-是',
   `create_time` datetime NOT NULL COMMENT '创建时间',
   `update_time` datetime NOT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_reservation_scan` (`status`,`date`,`start_time`),
   KEY `user_id` (`user_id`),
   KEY `lab_id` (`lab_id`),
   CONSTRAINT `reservations_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`),
   CONSTRAINT `reservations_ibfk_2` FOREIGN KEY (`lab_id`) REFERENCES `labs` (`id`)
-) ENGINE=InnoDB AUTO_INCREMENT=16 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='预约信息';
+) ENGINE=InnoDB AUTO_INCREMENT=18 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='预约信息';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -185,7 +189,7 @@ CREATE TABLE `reservations` (
 
 LOCK TABLES `reservations` WRITE;
 /*!40000 ALTER TABLE `reservations` DISABLE KEYS */;
-INSERT INTO `reservations` VALUES (1,4,8,'2026-09-17','15:00','16:00','personal',1,NULL,'',NULL,'student',3,NULL,'2026-09-17 14:53:58','2026-09-18 10:31:46'),(2,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,'2026-09-17 14:55:50','2026-09-18 18:00:06'),(3,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,'2026-09-17 14:56:14','2026-09-20 09:16:04'),(4,4,8,'2026-09-20','09:00','18:00','personal',1,NULL,'111',NULL,'student',3,NULL,'2026-09-17 14:57:01','2026-09-20 18:00:09'),(5,4,8,'2026-09-22','09:00','18:00','personal',1,NULL,'2222',NULL,NULL,0,NULL,'2026-09-17 15:00:21','2026-09-17 15:00:21'),(6,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,'2026-09-17 15:11:34','2026-09-17 16:34:03'),(7,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,'2026-09-17 15:12:24','2026-09-17 16:33:33'),(8,3,7,'2026-09-18','09:00','15:00','personal',1,NULL,'',NULL,NULL,2,NULL,'2026-09-17 16:39:55','2026-09-17 16:47:09'),(9,3,7,'2026-09-18','09:00','12:00','personal',1,NULL,'',NULL,NULL,1,NULL,'2026-09-17 16:40:24','2026-09-17 16:46:30'),(10,4,6,'2026-09-19','09:00','16:00','personal',1,NULL,'',NULL,'student',3,NULL,'2026-09-18 10:12:56','2026-09-20 09:16:04'),(11,4,3,'2026-09-21','14:00','15:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,'2026-09-20 16:31:25','2026-09-20 16:31:25'),(12,4,5,'2026-09-22','14:00','16:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,'2026-09-20 16:33:35','2026-09-20 16:33:35'),(13,4,4,'2026-09-21','16:00','18:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,'2026-09-20 16:42:03','2026-09-20 16:42:03'),(14,4,3,'2026-09-22','14:00','18:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,'2026-09-21 12:59:51','2026-09-21 12:59:51'),(15,3,7,'2026-09-18','09:00','12:00','personal',1,NULL,'',NULL,NULL,5,'2026-09-18 09:05:00','2026-09-17 16:40:24','2026-09-18 09:05:00');
+INSERT INTO `reservations` VALUES (1,4,8,'2026-09-17','15:00','16:00','personal',1,NULL,'',NULL,'student',3,NULL,NULL,NULL,0,'2026-09-17 14:53:58','2026-09-18 10:31:46'),(2,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,NULL,NULL,0,'2026-09-17 14:55:50','2026-09-18 18:00:06'),(3,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,NULL,NULL,0,'2026-09-17 14:56:14','2026-09-20 09:16:04'),(4,4,8,'2026-09-20','09:00','18:00','personal',1,NULL,'111',NULL,'student',3,NULL,NULL,NULL,0,'2026-09-17 14:57:01','2026-09-20 18:00:09'),(5,4,8,'2026-09-22','09:00','18:00','personal',1,NULL,'2222',NULL,NULL,0,NULL,NULL,NULL,0,'2026-09-17 15:00:21','2026-09-17 15:00:21'),(6,4,8,'2026-09-18','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,NULL,NULL,0,'2026-09-17 15:11:34','2026-09-17 16:34:03'),(7,4,8,'2026-09-19','09:00','18:00','personal',1,NULL,'',NULL,'student',3,NULL,NULL,NULL,0,'2026-09-17 15:12:24','2026-09-17 16:33:33'),(8,3,7,'2026-09-18','09:00','15:00','personal',1,NULL,'',NULL,NULL,2,NULL,NULL,NULL,0,'2026-09-17 16:39:55','2026-09-17 16:47:09'),(9,3,7,'2026-09-18','09:00','12:00','personal',1,NULL,'',NULL,NULL,1,NULL,NULL,NULL,0,'2026-09-17 16:40:24','2026-09-17 16:46:30'),(10,4,6,'2026-09-19','09:00','16:00','personal',1,NULL,'',NULL,'student',3,NULL,NULL,NULL,0,'2026-09-18 10:12:56','2026-09-20 09:16:04'),(11,4,3,'2026-09-21','14:00','15:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,0,'2026-09-20 16:31:25','2026-09-20 16:31:25'),(12,4,5,'2026-09-22','14:00','16:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,0,'2026-09-20 16:33:35','2026-09-20 16:33:35'),(13,4,4,'2026-09-21','16:00','18:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,0,'2026-09-20 16:42:03','2026-09-20 16:42:03'),(14,4,3,'2026-09-22','14:00','18:00','personal',1,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,0,'2026-09-21 12:59:51','2026-09-21 12:59:51'),(15,3,7,'2026-09-18','09:00','12:00','personal',1,NULL,'',NULL,NULL,5,'2026-09-18 09:05:00',NULL,NULL,0,'2026-09-17 16:40:24','2026-09-18 09:05:00'),(16,3,7,'2026-09-17','09:00','10:00','personal',1,NULL,'',NULL,NULL,6,'2026-09-17 09:05:00',NULL,'超时未签退，系统自动结束',1,'2026-09-16 20:00:00','2026-09-17 12:05:00'),(17,4,8,'2026-09-16','09:00','10:00','personal',1,NULL,'',NULL,NULL,7,NULL,NULL,NULL,0,'2026-09-15 20:00:00','2026-09-16 09:20:00');
 /*!40000 ALTER TABLE `reservations` ENABLE KEYS */;
 UNLOCK TABLES;
 

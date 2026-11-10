@@ -43,6 +43,19 @@ export function checkInReservation(id) {
 }
 
 /**
+ * 签退。只能签退自己的使用中预约
+ * @param {Number} id
+ * @param {{usage_note?: String|null}} [data]
+ */
+export function checkOutReservation(id, data) {
+  return request({
+    url: `/api/reservation/${id}/check-out`,
+    method: 'put',
+    data
+  })
+}
+
+/**
  * 审核预约
  * @param {Number} id 预约 id
  * @param {Number} status 1-通过 / 2-拒绝

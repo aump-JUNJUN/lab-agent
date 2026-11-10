@@ -47,10 +47,17 @@ class ReservationResponse(BaseModel):
     cancel_source: str | None = None
     status: int
     check_in_time: datetime | None = None
+    check_out_time: datetime | None = None
+    usage_note: str | None = None
+    auto_closed: int = 0
     items: list[ReservationItemResponse] = []
     remaining_seats: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class CheckOutReservationRequest(BaseModel):
+    usage_note: str | None = None
 
 
 class AuditReservationRequest(BaseModel):

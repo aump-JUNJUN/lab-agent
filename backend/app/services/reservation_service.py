@@ -1,4 +1,5 @@
 import asyncio
+import traceback
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, update
@@ -37,6 +38,8 @@ from app.utils.datetime_utils import (
 )
 
 CHECKIN_WINDOW_MINUTES = 15
+CHECKOUT_GRACE_HOURS = 2
+AUTO_CLOSE_NOTE = "超时未签退，系统自动结束"
 
 
 def get_reservation_page_list(
@@ -285,11 +288,21 @@ def audit_reservation(db: Session, reservation_id: int, status: int, reason: str
     db.commit()
 
 
-def _checkin_deadline(item: Reservation) -> datetime:
-    date = parse_date(item.date)
-    start = datetime.combine(date, parse_time(item.start_time))
-    end = datetime.combine(date, parse_time(item.end_time))
+def _checkin_deadline_for(date: str, start_time: str, end_time: str) -> datetime:
+    day = parse_date(date)
+    start = datetime.combine(day, parse_time(start_time))
+    end = datetime.combine(day, parse_time(end_time))
     return min(start + timedelta(minutes=CHECKIN_WINDOW_MINUTES), end)
+
+
+def _checkin_deadline(item: Reservation) -> datetime:
+    return _checkin_deadline_for(item.date, item.start_time, item.end_time)
+
+
+def _checkout_deadline_for(date: str, end_time: str) -> datetime:
+    day = parse_date(date)
+    end = datetime.combine(day, parse_time(end_time))
+    return end + timedelta(hours=CHECKOUT_GRACE_HOURS)
 
 
 def check_in_reservation(
@@ -343,6 +356,62 @@ def check_in_reservation(
     db.commit()
 
 
+def check_out_reservation(
+    db: Session,
+    current_user: User,
+    reservation_id: int,
+    usage_note: str | None = None,
+):
+    item = db.query(Reservation).filter(Reservation.id == reservation_id).first()
+    if not item:
+        raise BusinessException(message="预约记录不存在")
+
+    if item.user_id != current_user.id:
+        raise BusinessException(message="无权限", code=403)
+
+    if item.status != ReservationStatus.IN_USE:
+        if item.status == ReservationStatus.COMPLETED and item.auto_closed == 1:
+            raise BusinessException(message="预约已超时自动结束")
+        raise BusinessException(message="当前状态无法签退")
+
+    now = current_datetime()
+    if now > _checkout_deadline_for(item.date, item.end_time):
+        raise BusinessException(message="已超过签退时限，系统将自动结束")
+
+    note = (usage_note or "").strip() or None
+    if note and len(note) > 255:
+        raise BusinessException(message="使用备注不能超过 255 个字")
+
+    result = db.execute(
+        update(Reservation)
+        .where(
+            Reservation.id == reservation_id,
+            Reservation.status == ReservationStatus.IN_USE,
+        )
+        .values(
+            status=ReservationStatus.COMPLETED,
+            check_out_time=now,
+            usage_note=note,
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    if result.rowcount != 1:
+        db.rollback()
+        latest = (
+            db.query(Reservation).filter(Reservation.id == reservation_id).first()
+        )
+        if (
+            latest
+            and latest.status == ReservationStatus.COMPLETED
+            and latest.auto_closed == 1
+        ):
+            raise BusinessException(message="预约已超时自动结束")
+        raise BusinessException(message="当前状态无法签退")
+
+    db.commit()
+
+
 def expire_pending_reservations():
     """把已过结束时间的待审核申请标成已过期"""
     db = SessionLocal()
@@ -361,11 +430,110 @@ def expire_pending_reservations():
         db.close()
 
 
-async def run_expire_scan():
-    """1分钟扫描一次执行业务"""
+def auto_close_overdue_reservations():
+    """把超过 end_time + 2 小时仍未签退的使用中预约自动结束"""
+    db = SessionLocal()
     try:
-        while True:
+        now = current_datetime()
+        rows = (
+            db.query(
+                Reservation.id,
+                Reservation.date,
+                Reservation.end_time,
+            )
+            .filter(
+                Reservation.status == ReservationStatus.IN_USE,
+                Reservation.date <= today_str(),
+            )
+            .all()
+        )
+
+        for reservation_id, date, end_time in rows:
+            deadline = _checkout_deadline_for(date, end_time)
+            if now <= deadline:
+                continue
+
+            result = db.execute(
+                update(Reservation)
+                .where(
+                    Reservation.id == reservation_id,
+                    Reservation.status == ReservationStatus.IN_USE,
+                )
+                .values(
+                    status=ReservationStatus.COMPLETED,
+                    auto_closed=1,
+                    usage_note=AUTO_CLOSE_NOTE,
+                )
+                .execution_options(synchronize_session=False)
+            )
+
+            if result.rowcount == 1:
+                db.commit()
+            else:
+                db.rollback()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def mark_no_show_reservations():
+    """把超过签到截止时间仍未签到的已通过预约标记为爽约"""
+    db = SessionLocal()
+    try:
+        now = current_datetime()
+        rows = (
+            db.query(
+                Reservation.id,
+                Reservation.date,
+                Reservation.start_time,
+                Reservation.end_time,
+            )
+            .filter(
+                Reservation.status == ReservationStatus.APPROVED,
+                Reservation.date <= today_str(),
+                Reservation.check_in_time.is_(None),
+            )
+            .all()
+        )
+
+        for reservation_id, date, start_time, end_time in rows:
+            deadline = _checkin_deadline_for(date, start_time, end_time)
+            if now <= deadline:
+                continue
+
+            result = db.execute(
+                update(Reservation)
+                .where(
+                    Reservation.id == reservation_id,
+                    Reservation.status == ReservationStatus.APPROVED,
+                    Reservation.check_in_time.is_(None),
+                )
+                .values(status=ReservationStatus.NO_SHOW)
+                .execution_options(synchronize_session=False)
+            )
+
+            if result.rowcount == 1:
+                db.commit()
+            else:
+                db.rollback()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+async def run_reservation_scan():
+    """每分钟执行一次预约相关扫描"""
+    while True:
+        try:
             await asyncio.to_thread(expire_pending_reservations)
-            await asyncio.sleep(60)
-    except asyncio.CancelledError:
-        return
+            await asyncio.to_thread(auto_close_overdue_reservations)
+            await asyncio.to_thread(mark_no_show_reservations)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            traceback.print_exc()
+        await asyncio.sleep(60)

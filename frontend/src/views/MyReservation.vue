@@ -65,11 +65,18 @@
               <div class="reason-ellipsis">{{ row.reason }}</div>
             </el-tooltip>
             <div v-if="row.check_in_time" class="check-in-time">
-              签到时间：{{ formatCheckInTime(row.check_in_time) }}
+              签到时间：{{ formatDateTime(row.check_in_time) }}
             </div>
+            <div v-if="row.check_out_time" class="check-out-time">
+              签退时间：{{ formatDateTime(row.check_out_time) }}
+            </div>
+            <div v-if="row.usage_note" class="usage-note" :title="row.usage_note">
+              {{ row.usage_note }}
+            </div>
+            <div v-if="row.auto_closed === 1" class="auto-closed">超时未签退，系统自动结束</div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100">
+        <el-table-column label="操作" width="120">
           <template #default="{ row }">
             <el-button v-if="row.status === 0" type="danger" text bg @click="handleCancel(row)">
               取消
@@ -81,6 +88,14 @@
               @click="handleCheckIn(row)"
             >
               签到
+            </el-button>
+            <el-button
+              v-if="canCheckOut(row)"
+              type="primary"
+              size="small"
+              @click="handleCheckOut(row)"
+            >
+              签退
             </el-button>
           </template>
         </el-table-column>
@@ -101,7 +116,12 @@
 </template>
 
 <script setup>
-import { cancelReservationApi, checkInReservation, getReservationPageList } from '@/api/reservation'
+import {
+  cancelReservationApi,
+  checkInReservation,
+  checkOutReservation,
+  getReservationPageList
+} from '@/api/reservation'
 import {
   STATUS_OPTIONS,
   cancelSourceText,
@@ -115,6 +135,7 @@ import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 
 const CHECKIN_WINDOW_MINUTES = 15
+const CHECKOUT_GRACE_HOURS = 2
 const { userInfo } = useUser()
 const now = ref(Date.now())
 let timer = null
@@ -177,7 +198,18 @@ const canCheckIn = (row) => {
   )
 }
 
-const formatCheckInTime = (value) => String(value).replace('T', ' ').slice(0, 16)
+const formatDateTime = (value) => String(value).replace('T', ' ').slice(0, 16)
+
+const checkOutDeadline = (row) =>
+  new Date(`${row.date}T${row.end_time}:00`).getTime() + CHECKOUT_GRACE_HOURS * 60 * 60 * 1000
+
+const canCheckOut = (row) => {
+  return (
+    row.user_id === userInfo.value?.id &&
+    row.status === 5 &&
+    now.value <= checkOutDeadline(row)
+  )
+}
 
 const handleCheckIn = async (row) => {
   try {
@@ -189,6 +221,29 @@ const handleCheckIn = async (row) => {
   if (res.code === 200) {
     ElMessage.success('签到成功')
     load()
+  }
+}
+
+const handleCheckOut = async (row) => {
+  try {
+    const { value } = await ElMessageBox.prompt('可填写使用备注（可选）', '签退确认', {
+      confirmButtonText: '确认签退',
+      cancelButtonText: '取消',
+      inputType: 'textarea',
+      inputPlaceholder: '例如：设备使用正常，桌面已清理',
+      inputValidator: (val) => !val || val.trim().length <= 255 || '使用备注不能超过 255 个字'
+    })
+    const res = await checkOutReservation(row.id, {
+      usage_note: value?.trim() || null
+    })
+    if (res.code === 200) {
+      ElMessage.success('签退成功')
+      load()
+    }
+  } catch (error) {
+    if (error !== 'cancel') {
+      // 后端错误已由 request 拦截器提示
+    }
   }
 }
 
@@ -211,10 +266,24 @@ onBeforeUnmount(() => {
   color: #909399;
   cursor: default;
 }
-.check-in-time {
+.check-in-time,
+.check-out-time {
   margin-top: 4px;
   font-size: 12px;
   color: #67c23a;
+}
+.usage-note,
+.auto-closed {
+  margin-top: 4px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #909399;
+}
+.auto-closed {
+  color: #e6a23c;
 }
 .reason-ellipsis {
   margin-top: 4px;

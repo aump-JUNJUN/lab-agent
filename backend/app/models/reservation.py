@@ -1,6 +1,13 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -11,7 +18,10 @@ from app.models.user import User
 
 class Reservation(Base):
     __tablename__ = "reservations"
-    __table_args__ = {"comment": "预约信息"}
+    __table_args__ = (
+        Index("idx_reservation_scan", "status", "date", "start_time"),
+        {"comment": "预约信息"},
+    )
 
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id"), comment="预约人", nullable=False
@@ -57,6 +67,22 @@ class Reservation(Base):
         DateTime,
         comment="签到时间",
         nullable=True,
+    )
+    check_out_time: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        comment="签退时间",
+        nullable=True,
+    )
+    usage_note: Mapped[str | None] = mapped_column(
+        String(255),
+        comment="使用备注/自动收口说明",
+        nullable=True,
+    )
+    auto_closed: Mapped[int] = mapped_column(
+        Integer,
+        comment="是否超时自动收口：0-否，1-是",
+        nullable=False,
+        default=0,
     )
 
     user: Mapped[User] = relationship()

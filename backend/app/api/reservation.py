@@ -5,7 +5,11 @@ from app.common.response import Response
 from app.database import get_db
 from app.dependencies.auth import get_current_admin, get_current_user
 from app.models.user import User
-from app.schemas.reservation import AuditReservationRequest, ReservationCreateRequest
+from app.schemas.reservation import (
+    AuditReservationRequest,
+    CheckOutReservationRequest,
+    ReservationCreateRequest,
+)
 from app.services import availability_service, reservation_service
 
 router = APIRouter(prefix="/reservation", tags=["预约相关接口"])
@@ -101,4 +105,21 @@ def check_in_reservation(
 ):
     """签到。登录用户可调用，只能签到自己的预约"""
     reservation_service.check_in_reservation(db, current_user, reservation_id)
+    return Response.success()
+
+
+@router.put("/{reservation_id}/check-out")
+def check_out_reservation(
+    reservation_id: int,
+    data: CheckOutReservationRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """签退。登录用户可调用，只能签退自己的使用中预约"""
+    reservation_service.check_out_reservation(
+        db,
+        current_user,
+        reservation_id,
+        data.usage_note if data else None,
+    )
     return Response.success()
