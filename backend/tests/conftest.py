@@ -11,6 +11,11 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 config = types.ModuleType("app.config")
+config.BASE_DIR = BACKEND_ROOT
+config.UPLOAD_DIR = BACKEND_ROOT / "uploads"
+config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+config.MAX_FILE_SIZE = 100 * 1024 * 1024
+config.ALLOWED_EXTENSIONS = {".jpg", ".png", ".pdf"}
 config.settings = SimpleNamespace(
     DATABASE_URL="sqlite://",
     JWT_SECRET_KEY="phase1-tests-only-32-characters-xx",
@@ -24,7 +29,22 @@ sys.modules["app.config"] = config
 
 kb = types.ModuleType("app.services.kb_service")
 kb.search = lambda **kwargs: ""
+kb.warmup = lambda: None
 sys.modules["app.services.kb_service"] = kb
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import app.database as database
+
+# TestClient 跨线程访问；StaticPool 保证内存库只有一份连接。
+database.engine = create_engine(
+    "sqlite://",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+database.SessionLocal = sessionmaker(bind=database.engine, autoflush=False)
 
 from app.database import Base, SessionLocal, engine
 from app.models.equipment import Equipment

@@ -15,6 +15,14 @@ backend/data/chroma/
 # 日志
 *.log
 
+# 测试覆盖产物
+.coverage
+coverage.xml
+htmlcov/
+backend/.coverage
+backend/coverage.xml
+backend/htmlcov/
+
 # IDE / 系统文件
 .vscode/
 .idea/

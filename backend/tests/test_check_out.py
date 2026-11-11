@@ -191,6 +191,7 @@ def test_repeat_check_out_keeps_first_time(db, student, shared_lab, monkeypatch)
 
 
 def test_check_out_loses_when_auto_close_wins(db, student, shared_lab, monkeypatch):
+    """模拟签退与自动收口的条件更新竞争；不是真实 MySQL/InnoDB 行锁。"""
     item = add_reservation(db, student, shared_lab)
     freeze(monkeypatch, datetime(2026, 11, 10, 10, 0, 0))
     real_execute = db.execute
@@ -317,6 +318,7 @@ def test_no_show_scan_rules(db, student, shared_lab, monkeypatch):
 
 
 def test_no_show_loses_when_check_in_wins(db, student, shared_lab, monkeypatch):
+    """模拟爽约扫描与签到的条件更新竞争；不是真实 MySQL/InnoDB 行锁。"""
     item = add_reservation(
         db,
         student,

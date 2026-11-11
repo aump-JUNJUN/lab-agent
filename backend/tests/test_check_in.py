@@ -159,6 +159,7 @@ def test_repeat_check_in_keeps_the_first_time(db, student, shared_lab, monkeypat
 def test_conditional_update_loses_when_status_changes_first(
     db, student, shared_lab, monkeypatch
 ):
+    """模拟「条件 UPDATE 前状态已被改掉」的竞争分支；不是真实 MySQL/InnoDB 行锁。"""
     item = add_reservation(db, student, shared_lab)
     freeze(monkeypatch, datetime(2026, 11, 9, 9, 0, 0))
     real_execute = db.execute

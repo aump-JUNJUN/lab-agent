@@ -288,6 +288,7 @@ def test_void_second_time_keeps_original(
 def test_void_loses_when_other_admin_wins(
     db, student, admin, shared_lab, frozen_now, monkeypatch
 ):
+    """模拟两位管理员核销时条件 UPDATE 只成功一次；不是真实 MySQL/InnoDB 行锁。"""
     item = add_no_show(db, student, shared_lab)
     real_execute = db.execute
     flipped = {"done": False}
