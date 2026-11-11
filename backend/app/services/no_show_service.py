@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 
 from sqlalchemy import func, update
@@ -8,6 +9,8 @@ from app.common.exceptions import BusinessException
 from app.models.reservation import Reservation
 from app.models.user import User
 from app.utils.datetime_utils import current_datetime, parse_date, today_str
+
+logger = logging.getLogger(__name__)
 
 
 def _window_start() -> str:
@@ -77,3 +80,9 @@ def void_no_show(
         raise BusinessException(message="该爽约记录已核销")
 
     db.commit()
+    logger.info(
+        "reservation no-show voided: id=%s admin_id=%s reason=%s",
+        reservation_id,
+        admin.id,
+        reason[:80],
+    )

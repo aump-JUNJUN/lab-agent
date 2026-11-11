@@ -54,7 +54,6 @@ def run_chat(db, final_content="answer", final_error=None, tool_rounds=3):
     with (
         patch.object(ai_service, "get_client", return_value=client),
         patch.object(ai_service, "run_tool", return_value="{}") as run_tool,
-        patch.object(ai_service.traceback, "print_exc"),
     ):
         if final_error or not final_content.strip():
             with pytest.raises(BusinessException):

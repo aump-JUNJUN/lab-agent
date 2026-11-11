@@ -1,5 +1,6 @@
 from datetime import datetime
 import json
+import logging
 from sqlalchemy.orm import Session
 from langchain_core.tools import tool
 
@@ -7,6 +8,8 @@ from app.common.exceptions import BusinessException
 from app.models.reservation import Reservation
 from app.models.user import User
 from app.services import equipment_service, kb_service, lab_service, reservation_service
+
+logger = logging.getLogger(__name__)
 
 
 def build_tools(db: Session, current_user: User):
@@ -16,8 +19,9 @@ def build_tools(db: Session, current_user: User):
         """根据用户的提问检索知识库"""
         try:
             return kb_service.search(query) or "没有检索到相关的资料"
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("tool failed: search_lab_docs")
+            return json.dumps({"ok": False, "error": "检索失败"}, ensure_ascii=False)
 
     @tool
     def list_open_labs(keywords: str = "") -> str:
@@ -39,8 +43,9 @@ def build_tools(db: Session, current_user: User):
                 for item in page.list
             ]
             return json.dumps({"total": page.total, "labs": rows}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("tool failed: list_open_labs")
+            return json.dumps({"ok": False, "error": "查询实验室失败"}, ensure_ascii=False)
 
     @tool
     def list_lab_equipments(lab_id: int, keywords: str = "") -> str:
@@ -65,8 +70,9 @@ def build_tools(db: Session, current_user: User):
             return json.dumps(
                 {"total": page.total, "equipments": rows}, ensure_ascii=False
             )
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("tool failed: list_lab_equipments")
+            return json.dumps({"ok": False, "error": "查询设备失败"}, ensure_ascii=False)
 
     @tool
     def create_lab_reservation(
@@ -101,9 +107,11 @@ def build_tools(db: Session, current_user: User):
                 ensure_ascii=False,
             )
         except BusinessException as exc:
+            logger.info("tool business rejected: %s", exc.message)
             return json.dumps({"ok": False, "error": exc.message}, ensure_ascii=False)
-        except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("tool failed: create_lab_reservation")
+            return json.dumps({"ok": False, "error": "创建预约失败"}, ensure_ascii=False)
 
     @tool
     def get_today() -> str:

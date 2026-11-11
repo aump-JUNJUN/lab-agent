@@ -1,7 +1,7 @@
 import asyncio
+import logging
+import time
 from contextlib import asynccontextmanager
-from traceback import print_exc
-import traceback
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
@@ -22,7 +22,11 @@ from app.common.exceptions import (
     validation_excpetion_hadler,
     global_excpetion_hadler,
 )
+from app.common.logging_config import setup_logging
 from app.services import kb_service, reservation_service
+
+setup_logging()
+logger = logging.getLogger(__name__)
 
 Base.metadata.create_all(bind=engine)  # 自动帮我们创数据库表
 
@@ -40,10 +44,11 @@ lifespan 生命周期管理中的钩子
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logger.info("application starting")
     try:
         await asyncio.to_thread(kb_service.warmup)
     except Exception:
-        traceback.print_exc()
+        logger.exception("kb warmup failed, continue startup")
     # 启动项目开启异步的扫描任务
     task = asyncio.create_task(reservation_service.run_reservation_scan())
     try:  #仅仅是上了一层保护壳的内容呀，真正要做的事情是在finally中完成的
@@ -71,6 +76,22 @@ app.add_middleware(
 )
 
 app.include_router(api)
+
+
+@app.middleware("http")
+async def access_log(request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    cost_ms = (time.perf_counter() - start) * 1000
+    logger.info(
+        "%s %s -> %s %.1fms",
+        request.method,
+        request.url.path,
+        response.status_code,
+        cost_ms,
+    )
+    return response
+
 
 # 注册异常处理器
 app.add_exception_handler(BusinessException, bussiness_excpetion_hadler)

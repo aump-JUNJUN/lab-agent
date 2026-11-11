@@ -1,11 +1,13 @@
 import json
-import traceback
+import logging
 from openai import OpenAI
 from sqlalchemy.orm import Session
 from app.common.exceptions import BusinessException
 from app.config import settings
 from app.schemas.ai import ChatMessage, ChatRequest
 from app.services import equipment_service, kb_service, lab_service
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """你是智能实验室预约系统的助手，回答要简洁。
 如果下面提供了实验室资料，请依据资料回答规则、安全、文档里的开放时间说明。
@@ -58,6 +60,7 @@ def run_tool(db: Session, name: str, arguments: str) -> str:
     try:
         args = json.loads(arguments or "{}")
     except json.JSONDecodeError:
+        logger.info("tool arguments invalid json: %s", name)
         return json.dumps({"error": "参数不是合法的json"}, ensure_ascii=False)
 
     try:
@@ -107,8 +110,9 @@ def run_tool(db: Session, name: str, arguments: str) -> str:
 
         return json.dumps({"error": f"未找到工具：{name}"}, ensure_ascii=False)
 
-    except Exception as exc:
-        return json.dumps({"error": exc.message}, ensure_ascii=False)
+    except Exception:
+        logger.exception("tool call failed: %s", name)
+        return json.dumps({"error": "工具调用失败"}, ensure_ascii=False)
 
 
 def get_client() -> OpenAI:
@@ -135,8 +139,7 @@ def chat(db: Session, data: ChatRequest):
     )
 
     knowledge = kb_service.search(query=question)
-
-    print(f"检索到的向量库的内容：{knowledge}")
+    logger.debug("kb context chars=%s", len(knowledge or ""))
 
     system_prompt = SYSTEM_PROMPT
     if knowledge:
@@ -197,6 +200,8 @@ def chat(db: Session, data: ChatRequest):
         if not content or not content.strip():
             raise BusinessException(message="大模型没有返回内容")
         return content
-    except Exception as exc:
-        traceback.print_exc()
+    except BusinessException:
+        raise
+    except Exception:
+        logger.exception("llm chat failed")
         raise BusinessException(message="大模型调用失败，请稍后重试")

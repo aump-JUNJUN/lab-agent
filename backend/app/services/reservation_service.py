@@ -1,5 +1,6 @@
 import asyncio
-import traceback
+import logging
+import time
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, update
@@ -41,6 +42,8 @@ from app.utils.datetime_utils import (
     parse_time,
     today_str,
 )
+
+logger = logging.getLogger(__name__)
 
 CHECKIN_WINDOW_MINUTES = 15
 CHECKOUT_GRACE_HOURS = 2
@@ -273,6 +276,15 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
     ]
     db.add(reservation)
     db.commit()
+    logger.info(
+        "reservation created: id=%s user_id=%s lab_id=%s date=%s time=%s-%s",
+        reservation.id,
+        current_user.id,
+        data.lab_id,
+        data.date,
+        data.start_time,
+        data.end_time,
+    )
 
 
 def cancel_reservation(db: Session, current_user: User, reservation_id: int):
@@ -287,6 +299,14 @@ def cancel_reservation(db: Session, current_user: User, reservation_id: int):
     item.status = ReservationStatus.CANCELLED
     item.cancel_source = CancelSource.STUDENT.value
     db.commit()
+    logger.info(
+        "reservation status changed: id=%s %s -> %s actor=%s source=%s",
+        item.id,
+        ReservationStatus.PENDING,
+        ReservationStatus.CANCELLED,
+        current_user.id,
+        item.cancel_source,
+    )
 
 
 def audit_reservation(db: Session, reservation_id: int, status: int, reason: str | None):
@@ -304,9 +324,16 @@ def audit_reservation(db: Session, reservation_id: int, status: int, reason: str
             raise BusinessException(message="拒绝必须填写原因")
     else:
         reason = None
+    old_status = item.status
     item.status = status
     item.reason = reason
     db.commit()
+    logger.info(
+        "reservation status changed: id=%s %s -> %s",
+        item.id,
+        old_status,
+        status,
+    )
 
 
 def _checkin_deadline_for(date: str, start_time: str, end_time: str) -> datetime:
@@ -375,6 +402,12 @@ def check_in_reservation(
         raise BusinessException(message="当前状态无法签到")
 
     db.commit()
+    logger.info(
+        "reservation checked in: id=%s user_id=%s check_in_time=%s",
+        reservation_id,
+        current_user.id,
+        now,
+    )
 
 
 def check_out_reservation(
@@ -431,6 +464,11 @@ def check_out_reservation(
         raise BusinessException(message="当前状态无法签退")
 
     db.commit()
+    logger.info(
+        "reservation checked out: id=%s user_id=%s auto_closed=0",
+        reservation_id,
+        current_user.id,
+    )
 
 
 def expire_pending_reservations():
@@ -440,13 +478,15 @@ def expire_pending_reservations():
         today = today_str()
         time = current_time_str()
         items = db.query(Reservation).filter(Reservation.status == 0).all()
-        changed = False
+        changed = 0
         for item in items:
             if item.date < today or (item.date == today and item.end_time <= time):
                 item.status = ReservationStatus.EXPIRED
-                changed = True
+                changed += 1
+                logger.debug("reservation expired: id=%s", item.id)
         if changed:
             db.commit()
+        return changed
     finally:
         db.close()
 
@@ -469,6 +509,7 @@ def auto_close_overdue_reservations():
             .all()
         )
 
+        closed = 0
         for reservation_id, date, end_time in rows:
             deadline = _checkout_deadline_for(date, end_time)
             if now <= deadline:
@@ -489,9 +530,12 @@ def auto_close_overdue_reservations():
             )
 
             if result.rowcount == 1:
+                closed += 1
+                logger.debug("reservation auto closed: id=%s", reservation_id)
                 db.commit()
             else:
                 db.rollback()
+        return closed
     except Exception:
         db.rollback()
         raise
@@ -519,6 +563,7 @@ def mark_no_show_reservations():
             .all()
         )
 
+        marked = 0
         for reservation_id, date, start_time, end_time in rows:
             deadline = _checkin_deadline_for(date, start_time, end_time)
             if now <= deadline:
@@ -536,9 +581,12 @@ def mark_no_show_reservations():
             )
 
             if result.rowcount == 1:
+                marked += 1
+                logger.debug("reservation no show: id=%s", reservation_id)
                 db.commit()
             else:
                 db.rollback()
+        return marked
     except Exception:
         db.rollback()
         raise
@@ -546,15 +594,30 @@ def mark_no_show_reservations():
         db.close()
 
 
+def run_reservation_scan_once():
+    """跑一轮扫描并打 summary。失败时向上抛，由循环记录。"""
+    started = time.perf_counter()
+    logger.info("reservation scan started")
+    expired = expire_pending_reservations()
+    auto_closed = auto_close_overdue_reservations()
+    no_show = mark_no_show_reservations()
+    cost_ms = (time.perf_counter() - started) * 1000
+    logger.info(
+        "reservation scan finished: expired=%s auto_closed=%s no_show=%s cost=%.0fms",
+        expired,
+        auto_closed,
+        no_show,
+        cost_ms,
+    )
+
+
 async def run_reservation_scan():
     """每分钟执行一次预约相关扫描"""
     while True:
         try:
-            await asyncio.to_thread(expire_pending_reservations)
-            await asyncio.to_thread(auto_close_overdue_reservations)
-            await asyncio.to_thread(mark_no_show_reservations)
+            await asyncio.to_thread(run_reservation_scan_once)
         except asyncio.CancelledError:
             raise
         except Exception:
-            traceback.print_exc()
+            logger.exception("reservation scan failed")
         await asyncio.sleep(60)

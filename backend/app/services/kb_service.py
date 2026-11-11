@@ -1,9 +1,13 @@
+import logging
+
 from pydoc import doc
 from typing import final
 from chromadb.api.models.Collection import Collection
 from chromadb.utils import embedding_functions
 import chromadb
 from app.config import BASE_DIR
+
+logger = logging.getLogger(__name__)
 
 KB_DIR = BASE_DIR / "data" / "kb"
 CHROMA_DIR = BASE_DIR / "data" / "chroma"
@@ -89,7 +93,7 @@ def search(query: str):
             continue
         name = metas.get("source") or ""
         score_parts.append({"score": score, "content": f"[{name}]\n{doc}"})
-    print(f"检索出来的 score_parts：{score_parts}")
+    logger.debug("kb hit count=%s", len(score_parts))
     score_parts.sort(key=lambda x: x["score"], reverse=True)
     final_parts = [item["content"] for item in score_parts[:2]]
     return "\n\n".join(final_parts)

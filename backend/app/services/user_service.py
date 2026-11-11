@@ -22,7 +22,6 @@ def update_user_info(db: Session, user: User, data: UserUpdateRequest):
     user_dict = data.model_dump(
         exclude_none=True, exclude={"role", "status"}
     )  # pydatic对象转换成字典
-    print(user_dict)
     for field, value in user_dict.items():
         setattr(user, field, value)
     db.commit()

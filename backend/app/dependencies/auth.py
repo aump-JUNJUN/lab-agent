@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
@@ -8,6 +10,7 @@ from app.models.user import User
 from app.utils.jwt import decode_access_token
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+logger = logging.getLogger(__name__)
 
 
 def get_current_user(
@@ -17,6 +20,8 @@ def get_current_user(
     try:
         payload = decode_access_token(token)
     except Exception:
+        logger.info("auth failed: invalid token")
+        logger.debug("auth token decode failed", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="登录已失效，请重新登录"
         )

@@ -1,5 +1,5 @@
 import asyncio
-import traceback
+import logging
 from typing import Any
 from langchain_openai import ChatOpenAI
 from sqlalchemy.orm import Session
@@ -12,6 +12,8 @@ from app.models.user import User
 from app.schemas.ai import ChatRequest
 from app.services import agent_tools
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """你是智能实验室预约系统的 Agent，回答要简洁。
 你可以：
@@ -128,9 +130,10 @@ async def stream_agent(db: Session, current_user: User, data: ChatRequest):
                 yield {"type": "token", "content": text}
         yield {"type": "done"}
     except BusinessException as e:
+        logger.info("agent business rejected: %s", e.message)
         yield {"type": "error", "message": e.message}
-    except Exception as e:
-        traceback.print_exc()
+    except Exception:
+        logger.exception("agent stream failed")
         yield {"type": "error", "message": "大模型调用失败，请稍后重试"}
 
 
