@@ -141,23 +141,18 @@ def _user_overlap_query(db: Session, user_id: int, data: ReservationCreateReques
     )
 
 
-def _lab_overlap_query(db: Session, data: ReservationCreateRequest):
-    """本实验室当天、时段有重叠、仍占着名额的预约，并带上设备明细。
-
-    座位人数和设备台数都是把这些行加总。同样要查两次：先锁重叠的预约行；
-    一条都没有时，锁实验室那一行后再查一遍，不能拿第一次的空列表做判断。
-    """
-    return (
-        db.query(Reservation)
-        .options(selectinload(Reservation.items))
-        .filter(
-            Reservation.lab_id == data.lab_id,
-            Reservation.date == data.date,
-            Reservation.status.in_(OCCUPYING_STATUSES),
-            Reservation.start_time < data.end_time,
-            Reservation.end_time > data.start_time,
-        )
+def _lab_overlap_query(db: Session, data: ReservationCreateRequest, with_items: bool = True):
+    """本实验室当天、时段有重叠、仍占着名额的预约。with_items 时带上设备明细。"""
+    query = db.query(Reservation).filter(
+        Reservation.lab_id == data.lab_id,
+        Reservation.date == data.date,
+        Reservation.status.in_(OCCUPYING_STATUSES),
+        Reservation.start_time < data.end_time,
+        Reservation.end_time > data.start_time,
     )
+    if with_items:
+        query = query.options(selectinload(Reservation.items))
+    return query
 
 
 def _recheck_create_under_lock(
@@ -167,47 +162,35 @@ def _recheck_create_under_lock(
     lab: Lab,
     equipment_map: dict,
 ):
-    """插入前在行锁里再判一次会抢的四条规则：本人时段、爽约次数、座位、设备台数。
+    """插入前再判一次会抢的四条规则：本人时段、爽约次数、座位、设备台数。
 
-    函数上方的检查不加锁，两个人可以同时读到「还没占」，然后都插入成功。
-    这里把四条规则放进同一次锁定，通过之后调用方才插入。
-    with_for_update 是 InnoDB 行锁，随本次事务的 commit 或 rollback 释放，不用手动解锁。
-    锁的顺序固定为先用户、后实验室，和爽约扫描（只锁用户）一致，避免互相死锁。
-
-    查到重叠预约就锁这些行，别人再插或改同一批数据会排队。
-    一条都没有时锁不住任何预约行，所以改锁用户或实验室那一行让后来的请求排队，
-    然后再查一次。第二次的结果才用来判断，不能沿用第一次的空列表。
+    先锁用户，再锁实验室，这两行始终存在。后到的创建会在父行上排队。
+    范围 FOR UPDATE 必须放在父行锁之后：空结果会在索引间隙上加锁，
+    两个事务同时拿到间隙锁再插入，InnoDB 会报死锁。
+    父行锁随本次事务的 commit 或 rollback 释放。爽约扫描只锁用户，顺序一致。
     """
+    locked_user = (
+        db.query(User).filter(User.id == current_user.id).with_for_update().first()
+    )
+    if not locked_user:
+        raise BusinessException(message="用户不存在")
+    locked_lab = (
+        db.query(Lab).filter(Lab.id == data.lab_id).with_for_update().first()
+    )
+    if not locked_lab:
+        raise BusinessException(message="实验室不存在")
+    lab = locked_lab
 
-    # 本人时段：有重叠行就锁住它；没有就锁用户行，挡住同时插入的另一个请求后再查。
-    # 上下两段 own_conflict 都在预约表上。只要重叠预约已经写进这张表，两段都是锁这些预约行，所以条件一模一样。
+    # 父行已经锁住，同一实验室只有一个事务会执行下面的范围锁。
     own_conflict = (
         _user_overlap_query(db, current_user.id, data)
         .order_by(Reservation.id)
         .with_for_update()
         .first()
     )
-    if own_conflict is None:
-        locked_user = (
-            db.query(User)
-            .filter(User.id == current_user.id)
-            .with_for_update()
-            .first()
-        )
-        if not locked_user:
-            raise BusinessException(message="用户不存在")
-        own_conflict = (
-            _user_overlap_query(db, current_user.id, data)
-            .order_by(Reservation.id)
-            .with_for_update()
-            .first()
-        )
     _raise_issue(reservation_rules.user_conflict_issue(own_conflict))
 
-
-    # 爽约次数：创建本身不加次数。另一边的扫描可能正在把一条已通过预约标成爽约，
-    # 把次数从 1 加成 2。这里在用户锁内按未作废记录重数，和扫描排队。
-    # 遇见commit 、rollback 、异常时，锁才会自动释放。
+    # 爽约次数：创建本身不加次数。扫描标爽约前也锁这个用户，所以和这里排队。
     no_show_rows = (
         db.query(Reservation)
         .filter(
@@ -221,17 +204,16 @@ def _recheck_create_under_lock(
     )
     _raise_issue(reservation_rules.no_show_limit_issue(len(no_show_rows)))
 
-
-    # 座位和设备台数共用这批实验室重叠行。没有重叠行时锁实验室，再按锁内的新结果加总。
-    overlapped = _lab_overlap_query(db, data).with_for_update().all()
-    if not overlapped:
-        locked_lab = (
-            db.query(Lab).filter(Lab.id == data.lab_id).with_for_update().first()
+    # 明细单独 FOR UPDATE。selectinload 是普通读，在可重复读下看不到对方刚提交的设备行。
+    overlapped = _lab_overlap_query(db, data, with_items=False).with_for_update().all()
+    locked_items = []
+    if overlapped:
+        locked_items = (
+            db.query(ReservationItem)
+            .filter(ReservationItem.reservation_id.in_([row.id for row in overlapped]))
+            .with_for_update()
+            .all()
         )
-        if not locked_lab:
-            raise BusinessException(message="实验室不存在")
-        lab = locked_lab
-        overlapped = _lab_overlap_query(db, data).with_for_update().all()
 
     _raise_issue(
         reservation_rules.lab_occupancy_issue(
@@ -245,8 +227,7 @@ def _recheck_create_under_lock(
         equipment = equipment_map[item.equipment_id]
         occupied_qty = sum(
             detail.quantity
-            for row in overlapped
-            for detail in row.items
+            for detail in locked_items
             if detail.equipment_id == item.equipment_id
         )
         _raise_issue(
@@ -254,7 +235,6 @@ def _recheck_create_under_lock(
                 equipment, occupied_qty, item.quantity
             )
         )
-
 
 
 def create_reservation(db: Session, current_user: User, data: ReservationCreateRequest):
