@@ -31,3 +31,7 @@ Thumbs.db
 
 # 文档类内容（本地需求/说明文档，不纳入版本控制）
 文档类内容/
+
+# 压测本机产物（账号清单和三轮结果）
+backend/loadtest/fixtures.json
+backend/loadtest/results/
