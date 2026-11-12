@@ -1,12 +1,17 @@
+
+from sqlalchemy import ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import ForeignKey, Integer, String
+
 from app.database import Base
 from app.models.lab import Lab
 
 
 class Equipment(Base):
     __tablename__ = "equipments"
-    __table_args__ = {"comment": "实验室设备表"}
+    __table_args__ = (
+        UniqueConstraint("lab_id", "name", name="uq_equipment_lab_name"),
+        {"comment": "实验室设备表"},
+    )
 
     lab_id: Mapped[int] = mapped_column(
         ForeignKey("labs.id"), comment="所属实验室", nullable=False
@@ -29,3 +34,4 @@ class Equipment(Base):
     )
 
     lab: Mapped[Lab] = relationship()
+

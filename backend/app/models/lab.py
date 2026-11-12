@@ -1,11 +1,15 @@
-from sqlalchemy import Integer, String
+from sqlalchemy import Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
+
 from app.database import Base
 
 
 class Lab(Base):
     __tablename__ = "labs"
-    __table_args__ = {"comment": "实验室信息"}
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_labs_name"),
+        {"comment": "实验室信息"},
+    )
 
     name: Mapped[str] = mapped_column(String(50), comment="名称")
     description: Mapped[str] = mapped_column(String(500), comment="简介", nullable=True)

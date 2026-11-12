@@ -1,3 +1,4 @@
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.common.exceptions import BusinessException
 from app.database import get_db
@@ -8,7 +9,7 @@ from app.schemas.auth import LoginResponse
 from app.utils.password import verify_password, hash_password
 from app.utils.jwt import create_access_token
 
-
+#从数据库的角度来看:两个人同时登录时候互不影响，不用做并发控制。
 def login(db: Session, data: LoginRequest):
     # 根据用户账号查询数据库
     user = db.query(User).filter(User.username == data.username).first()
@@ -24,6 +25,7 @@ def login(db: Session, data: LoginRequest):
     return LoginResponse(token=token, user=UserResponse.model_validate(user))
 
 
+
 def register(db: Session, data: RegisterRequest):
     # 根据用户账号查询数据库
     user = db.query(User).filter(User.username == data.username).first()
@@ -37,5 +39,9 @@ def register(db: Session, data: RegisterRequest):
         status=1,
     )
     db.add(user_model)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise BusinessException(message="账号已存在")
     db.refresh(user_model)

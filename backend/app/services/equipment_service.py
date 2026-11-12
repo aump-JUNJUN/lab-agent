@@ -1,6 +1,8 @@
 from operator import or_
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
@@ -12,7 +14,6 @@ from app.schemas.equipment import (
     EquipmentCreateRequest,
     EquipmentUpdateRequest,
 )
-from sqlalchemy.orm import Session
 
 
 def get_equipment_page_list(
@@ -54,18 +55,45 @@ def get_equipment(db: Session, equipment_id: int):
     return res
 
 
+def _mysql_named_lock(db: Session, name: str) -> bool:
+    """MySQL 命名锁。SQLite 测试不支持 GET_LOCK，直接跳过。"""
+    if db.get_bind().dialect.name != "mysql":
+        return False
+    got = db.execute(text("SELECT GET_LOCK(:name, 5)"), {"name": name}).scalar()
+    if got != 1:
+        raise BusinessException(message="系统繁忙，请稍后重试")
+    return True
+
+
+def _mysql_release_lock(db: Session, name: str) -> None:
+    if db.get_bind().dialect.name != "mysql":
+        return
+    db.execute(text("SELECT RELEASE_LOCK(:name)"), {"name": name})
+
+
 def create_equipment(db: Session, data: EquipmentCreateRequest):
-    """新增"""
-    exist = db.query(Equipment).filter(Equipment.name == data.name).first()
-    if exist:
-        raise BusinessException(message="实验室设备已存在")
-    equipment = Equipment(**data.model_dump())
-    db.add(equipment)
-    db.commit()
-    db.refresh(equipment)
-    res = EquipmentResponse.model_validate(equipment)
-    res.lab_name = equipment.lab.name if equipment.lab else None
-    return res
+    """新增。全库同名用命名锁排队，同一实验室重名由联合唯一索引兜底。"""
+    lock_name = f"equipment-name:{data.name}"
+    locked = False
+    try:
+        locked = _mysql_named_lock(db, lock_name)
+        exist = db.query(Equipment).filter(Equipment.name == data.name).first()
+        if exist:
+            raise BusinessException(message="实验室设备已存在")
+        equipment = Equipment(**data.model_dump())
+        db.add(equipment)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise BusinessException(message="同一个实验室不能存在同名的设备")
+        db.refresh(equipment)
+        res = EquipmentResponse.model_validate(equipment)
+        res.lab_name = equipment.lab.name if equipment.lab else None
+        return res
+    finally:
+        if locked:
+            _mysql_release_lock(db, lock_name)
 
 
 def update_equipment(db: Session, equipment_id: int, data: EquipmentUpdateRequest):
@@ -94,7 +122,11 @@ def update_equipment(db: Session, equipment_id: int, data: EquipmentUpdateReques
     for filed, value in payload.items():
         setattr(equipment, filed, value)
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise BusinessException(message="同一个实验室不能存在同名的设备")
     db.refresh(equipment)
     res = EquipmentResponse.model_validate(equipment)
     res.lab_name = equipment.lab.name if equipment.lab else None

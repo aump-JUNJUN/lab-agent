@@ -8,6 +8,7 @@ from app.schemas.user import (
     UserResponse,
     UserUpdateRequest,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.utils import password
@@ -78,7 +79,12 @@ def create_user(db: Session, data: UserCreateRequest):
         status=data.status,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    #IntegrityError 是 SQLAlchemy 里最常见的异常之一，本质就是数据库的完整性约束被违反了，数据库拒绝了这次操作，SQLAlchemy 把这个错误包装成异常抛给你
+    except IntegrityError: 
+        db.rollback()
+        raise BusinessException(message="账号已存在")
     db.refresh(user)
     return UserResponse.model_validate(user)
 

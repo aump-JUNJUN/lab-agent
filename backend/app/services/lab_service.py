@@ -59,10 +59,14 @@ def create_lab(db: Session, data: LabCreateRequest):
         raise BusinessException(message="实验室已存在")
     lab = Lab(**data.model_dump(mode="json"))
     db.add(lab)
-    db.flush()
-    for row in lab_schedule_service.build_default_schedule(lab.id):
-        db.add(row)
-    db.commit()
+    try:
+        db.flush()
+        for row in lab_schedule_service.build_default_schedule(lab.id):
+            db.add(row)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise BusinessException(message="实验室已存在")
     db.refresh(lab)
     res = LabResponse.model_validate(lab)
     lab_schedule_service.fill_today_open_info(db, [lab], [res])
@@ -79,7 +83,11 @@ def update_lab(db: Session, lab_id: int, data: LabUpdateRequest):
     payload = data.model_dump(exclude_none=True, mode="json")
     for filed, value in payload.items():
         setattr(lab, filed, value)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise BusinessException(message="实验室已存在")
     db.refresh(lab)
     res = LabResponse.model_validate(lab)
     lab_schedule_service.fill_today_open_info(db, [lab], [res])

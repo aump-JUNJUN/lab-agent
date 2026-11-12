@@ -1,11 +1,15 @@
+from sqlalchemy import String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import String
+
 from app.database import Base
 
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = {"comment": "用户信息表"}
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_users_username"),
+        {"comment": "用户信息表"},
+    )
 
     username: Mapped[str] = mapped_column(String(50), comment="账号", nullable=False)
     password: Mapped[str] = mapped_column(String(255), comment="密码", nullable=False)
