@@ -129,8 +129,9 @@ def _raise_issue(issue: RuleIssue | None):
 def _user_overlap_query(db: Session, user_id: int, data: ReservationCreateRequest):
     """本人当天、时段有重叠、仍占着名额的预约。
 
-    抽成函数是因为锁内复检要把同一段条件查两次：先锁已经存在的重叠行；
-    一条都没有时，锁用户那一行后再查一遍。跨实验室也算冲突，边界相接不算重叠。
+    创建前和锁内复检各查一次。锁内这一次不加 FOR UPDATE：用户行已经先锁住，
+    同一用户的创建会在那一行上排队。这句再加范围锁，会把别的实验室、
+    时段并不重叠的行也留在事务里。跨实验室也算冲突，边界相接不算重叠。
     """
     return db.query(Reservation).filter(
         Reservation.user_id == user_id,
@@ -181,11 +182,10 @@ def _recheck_create_under_lock(
         raise BusinessException(message="实验室不存在")
     lab = locked_lab
 
-    # 父行已经锁住，同一实验室只有一个事务会执行下面的范围锁。
+    # 用户行已经锁住。这里只读，不加 FOR UPDATE。
     own_conflict = (
         _user_overlap_query(db, current_user.id, data)
         .order_by(Reservation.id)
-        .with_for_update()
         .first()
     )
     _raise_issue(reservation_rules.user_conflict_issue(own_conflict))
@@ -204,6 +204,7 @@ def _recheck_create_under_lock(
     )
     _raise_issue(reservation_rules.no_show_limit_issue(len(no_show_rows)))
 
+    # 同一实验室已经先锁了实验室行，这句范围锁只有本实验室会走到。
     # 明细单独 FOR UPDATE。selectinload 是普通读，在可重复读下看不到对方刚提交的设备行。
     overlapped = _lab_overlap_query(db, data, with_items=False).with_for_update().all()
     locked_items = []
