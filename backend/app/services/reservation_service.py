@@ -166,10 +166,19 @@ def _recheck_create_under_lock(
     """插入前再判一次会抢的四条规则：本人时段、爽约次数、座位、设备台数。
 
     先锁用户，再锁实验室，这两行始终存在。后到的创建会在父行上排队。
-    范围 FOR UPDATE 必须放在父行锁之后：空结果会在索引间隙上加锁，
+    爽约次数仍是范围 FOR UPDATE，必须放在父行锁之后：空结果会在索引间隙上加锁，
     两个事务同时拿到间隙锁再插入，InnoDB 会报死锁。
+    实验室重叠不再做范围锁，只按主键锁真正重叠的行。
     父行锁随本次事务的 commit 或 rollback 释放。爽约扫描只锁用户，顺序一致。
     """
+    # 预检的普通读已经打开事务，快照停在加锁之前。
+    # MySQL 先结束这次只读事务，后面的加锁和插入用读已提交：
+    # 不加锁的重叠查询才能看到拿到实验室行之前已经提交的行，
+    # 主键 FOR UPDATE 也不会再加间隙锁。连接归还连接池时隔离级别会改回去。
+    if db.get_bind().dialect.name == "mysql":
+        db.commit()
+        db.connection(execution_options={"isolation_level": "READ COMMITTED"})
+
     locked_user = (
         db.query(User).filter(User.id == current_user.id).with_for_update().first()
     )
@@ -204,9 +213,32 @@ def _recheck_create_under_lock(
     )
     _raise_issue(reservation_rules.no_show_limit_issue(len(no_show_rows)))
 
-    # 同一实验室已经先锁了实验室行，这句范围锁只有本实验室会走到。
+    # 实验室行已经锁住，同一实验室的创建会在那一行上排队。
+    # 先不加锁，只留下真正重叠的行，再按主键 FOR UPDATE。主键等值是记录锁。
+    # 范围锁会把本实验室更早、并不重叠的行也锁上，下一把还会落到下一间实验室第一条前面。
     # 明细单独 FOR UPDATE。selectinload 是普通读，在可重复读下看不到对方刚提交的设备行。
-    overlapped = _lab_overlap_query(db, data, with_items=False).with_for_update().all()
+    candidate_ids = [
+        row.id
+        for row in _lab_overlap_query(db, data, with_items=False)
+        .order_by(Reservation.id)
+        .all()
+    ]
+    overlapped = []
+    if candidate_ids:
+        overlapped = (
+            db.query(Reservation)
+            .filter(
+                Reservation.id.in_(candidate_ids),
+                Reservation.lab_id == data.lab_id,
+                Reservation.date == data.date,
+                Reservation.status.in_(OCCUPYING_STATUSES),
+                Reservation.start_time < data.end_time,
+                Reservation.end_time > data.start_time,
+            )
+            .order_by(Reservation.id)
+            .with_for_update()
+            .all()
+        )
     locked_items = []
     if overlapped:
         locked_items = (
