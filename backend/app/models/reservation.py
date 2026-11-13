@@ -22,6 +22,8 @@ class Reservation(Base):
         Index("idx_reservation_scan", "status", "date", "start_time"),
         Index("idx_reservation_no_show", "user_id", "status", "no_show_voided", "date"),
         Index("idx_reservation_voided_by", "voided_by"),
+        # 创建时按实验室锁重叠预约。最左列是 lab_id，不同实验室的间隙锁不会落在同一段上。
+        Index("idx_reservation_lab_overlap", "lab_id", "date", "start_time"),
         {"comment": "预约信息"},
     )
 
