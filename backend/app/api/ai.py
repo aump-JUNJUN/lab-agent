@@ -1,13 +1,13 @@
+import asyncio
 import json
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from app.database import SessionLocal
 from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.schemas.ai import ChatRequest
-from app.services import agent_service
+from app.services import agent_service, agent_tools
 
 router = APIRouter(prefix="/ai", tags=["AI相关的API"])
 
@@ -26,15 +26,13 @@ async def chat_stream(
     user_id = current_user.id
 
     async def event_gen():
-        # 生成器开始执行时才创建会话，流结束或取消时关闭。
-        with SessionLocal() as db:
-            stream_user = db.get(User, user_id)
-            # 鉴权完成后账号仍可能被删除或禁用，执行工具前再次核对。
-            if stream_user is None or stream_user.status != 1:
-                yield _sse_line({"type": "error", "message": "用户不存在或已被禁用，请重新登录"})
-                return
-            async for event in agent_service.stream_agent(db, stream_user, data):
-                yield _sse_line(event)
+        # 核对账号是同步查询，放到线程里，不堵事件循环。
+        # 后面的查库发生在工具线程里，这里不再打开会话。
+        if not await asyncio.to_thread(agent_tools.user_can_chat, user_id):
+            yield _sse_line({"type": "error", "message": "用户不存在或已被禁用，请重新登录"})
+            return
+        async for event in agent_service.stream_agent(user_id, data):
+            yield _sse_line(event)
 
     return StreamingResponse(
         event_gen(),

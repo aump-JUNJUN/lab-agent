@@ -1,10 +1,10 @@
 from datetime import datetime
 import json
 import logging
-from sqlalchemy.orm import Session
 from langchain_core.tools import tool
 
 from app.common.exceptions import BusinessException
+from app.database import SessionLocal
 from app.models.reservation import Reservation
 from app.models.user import User
 from app.services import equipment_service, kb_service, lab_service, reservation_service
@@ -12,7 +12,22 @@ from app.services import equipment_service, kb_service, lab_service, reservation
 logger = logging.getLogger(__name__)
 
 
-def build_tools(db: Session, current_user: User):
+def user_can_chat(user_id: int) -> bool:
+    """同步查询。调用方放到线程里，避免堵在事件循环上。"""
+    db = SessionLocal()
+    try:
+        user = db.get(User, user_id)
+        return user is not None and user.status == 1
+    finally:
+        db.close()
+
+
+def build_tools(user_id: int):
+    """工具是同步函数。LangChain 会把它们丢进线程池。
+
+    数据库会话在工具函数里打开，用完就关。不能把事件循环上创建的会话
+    交到另一个线程里用。
+    """
 
     @tool
     def search_lab_docs(query: str) -> str:
@@ -26,6 +41,7 @@ def build_tools(db: Session, current_user: User):
     @tool
     def list_open_labs(keywords: str = "") -> str:
         """查询开放的实验室列表"""
+        db = SessionLocal()
         try:
             keywords = keywords.strip() or None
             page = lab_service.get_lab_page_list(
@@ -46,10 +62,13 @@ def build_tools(db: Session, current_user: User):
         except Exception:
             logger.exception("tool failed: list_open_labs")
             return json.dumps({"ok": False, "error": "查询实验室失败"}, ensure_ascii=False)
+        finally:
+            db.close()
 
     @tool
     def list_lab_equipments(lab_id: int, keywords: str = "") -> str:
         """查询某个实验室的设备列表"""
+        db = SessionLocal()
         try:
             keywords = keywords.strip() or None
             page = equipment_service.get_equipment_page_list(
@@ -73,6 +92,8 @@ def build_tools(db: Session, current_user: User):
         except Exception:
             logger.exception("tool failed: list_lab_equipments")
             return json.dumps({"ok": False, "error": "查询设备失败"}, ensure_ascii=False)
+        finally:
+            db.close()
 
     @tool
     def create_lab_reservation(
@@ -84,7 +105,14 @@ def build_tools(db: Session, current_user: User):
         remark: str | None = None,
     ) -> str:
         """创建预约单预约实验室或设备"""
+        db = SessionLocal()
         try:
+            current_user = db.get(User, user_id)
+            if current_user is None or current_user.status != 1:
+                return json.dumps(
+                    {"ok": False, "error": "用户不存在或已被禁用，请重新登录"},
+                    ensure_ascii=False,
+                )
             data = Reservation(
                 lab_id=lab_id,
                 equipment_id=equipment_id,
@@ -112,6 +140,8 @@ def build_tools(db: Session, current_user: User):
         except Exception:
             logger.exception("tool failed: create_lab_reservation")
             return json.dumps({"ok": False, "error": "创建预约失败"}, ensure_ascii=False)
+        finally:
+            db.close()
 
     @tool
     def get_today() -> str:
