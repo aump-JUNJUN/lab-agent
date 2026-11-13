@@ -3,7 +3,13 @@ from sqlalchemy import create_engine, DateTime
 from app.config import settings
 from datetime import datetime
 
-engine = create_engine(settings.DATABASE_URL)
+# 增加数据库连接池的数目和最大连接数
+engine = create_engine(
+    settings.DATABASE_URL,
+    pool_size=20,
+    max_overflow=20,
+)
+
 
 # 数据库session会话的连接工厂
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
@@ -27,3 +33,5 @@ class Base(DeclarativeBase):
     update_time: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间"
     )
+
+
