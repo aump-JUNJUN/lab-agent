@@ -42,6 +42,12 @@ class BusinessException(Exception):
 async def bussiness_excpetion_hadler(request: Request, exc: BusinessException):
     """自定义业务异常处理器"""
     method, path = _request_bits(request)
+    # 业务拒绝的 HTTP 状态仍是 200。文案放到本次请求上，访问日志才能和成功分开。
+    # 单测有时不传 request，那种调用只检查响应，不写 state。
+    if request is not None:
+        request.state.business_message = exc.message
+        request.state.business_code = exc.code
+        request.state.business_reason = exc.reason_code
     logger.info(
         "business rejected: %s %s code=%s reason=%s message=%s",
         method,

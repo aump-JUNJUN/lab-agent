@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
@@ -78,18 +79,52 @@ app.add_middleware(
 app.include_router(api)
 
 
+def _slow_request_ms() -> float:
+    """未设置或写错时用 3000。可约、列表的 P95 低于这条线，创建的长尾会标出来。"""
+    raw = os.getenv("SLOW_REQUEST_MS")
+    if raw is None or not raw.strip():
+        return 3000.0
+    try:
+        return float(raw)
+    except ValueError:
+        return 3000.0
+
+
 @app.middleware("http")
 async def access_log(request, call_next):
     start = time.perf_counter()
     response = await call_next(request)
     cost_ms = (time.perf_counter() - start) * 1000
-    logger.info(
-        "%s %s -> %s %.1fms",
-        request.method,
-        request.url.path,
-        response.status_code,
-        cost_ms,
-    )
+    business_message = getattr(request.state, "business_message", None)
+    if business_message is None:
+        logger.info(
+            "%s %s -> %s %.1fms",
+            request.method,
+            request.url.path,
+            response.status_code,
+            cost_ms,
+        )
+    else:
+        reason = getattr(request.state, "business_reason", None) or "-"
+        logger.info(
+            "%s %s -> %s %.1fms business message=%s code=%s reason=%s",
+            request.method,
+            request.url.path,
+            response.status_code,
+            cost_ms,
+            business_message,
+            getattr(request.state, "business_code", None),
+            reason,
+        )
+    # 本次会话已经归还。池里的数字是其他请求还占着的连接，只在慢请求上打。
+    if cost_ms >= _slow_request_ms():
+        logger.warning(
+            "slow %s %s %.1fms pool: %s",
+            request.method,
+            request.url.path,
+            cost_ms,
+            engine.pool.status(),
+        )
     return response
 
 

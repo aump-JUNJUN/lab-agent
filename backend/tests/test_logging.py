@@ -86,3 +86,6 @@ def test_business_reject_is_info_without_stack(caplog):
     assert "business rejected" in caplog.text
     assert "NO_SHOW_LIMIT" in caplog.text
     assert "Traceback" not in caplog.text
+    assert request.state.business_message == exc.message
+    assert request.state.business_code == exc.code
+    assert request.state.business_reason == "NO_SHOW_LIMIT"
