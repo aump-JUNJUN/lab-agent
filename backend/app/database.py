@@ -3,12 +3,12 @@ from sqlalchemy import create_engine, DateTime
 from app.config import settings
 from datetime import datetime
 
-# 增加数据库连接池的数目和最大连接数
-engine = create_engine(
-    settings.DATABASE_URL,
-    pool_size=20,
-    max_overflow=20,
-)
+# MySQL 用连接池；SQLite（单测内存库）不接受 pool_size / max_overflow。
+_engine_kwargs = {}
+if not settings.DATABASE_URL.startswith("sqlite"):
+    _engine_kwargs = {"pool_size": 20, "max_overflow": 20}
+
+engine = create_engine(settings.DATABASE_URL, **_engine_kwargs)
 
 
 # 数据库session会话的连接工厂

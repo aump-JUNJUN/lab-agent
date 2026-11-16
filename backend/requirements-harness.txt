@@ -1,0 +1,23 @@
+# L0.1 locked harness stack (lab-agent conda env, 2026-11-16)
+# Install hint (Windows/aliyun mirror may need --trusted-host):
+#   pip install -r requirements-harness.txt --trusted-host mirrors.aliyun.com --trusted-host pypi.org --trusted-host files.pythonhosted.org
+
+deepagents>=0.6.0,<0.7
+langchain>=1.3.0,<2
+langchain-mcp-adapters>=0.3.0,<0.4
+fastmcp>=2.0.0,<3
+pyyaml>=6.0
+
+# Keep FastAPI stack compatible after fastmcp pulls newer starlette
+fastapi>=0.115.13,<0.116
+starlette>=0.40.0,<0.47.0
+
+# Observed versions after L0.1 install (reference, not hard pins of the whole tree)
+# deepagents==0.6.12
+# langchain==1.5.0
+# langchain-core==1.8.1
+# langgraph==1.2.22
+# langchain-mcp-adapters==0.3.2
+# fastmcp==2.14.7
+# starlette==0.46.2
+# fastapi==0.115.13
