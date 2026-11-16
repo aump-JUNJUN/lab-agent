@@ -1,4 +1,3 @@
-import asyncio
 import json
 
 from fastapi import APIRouter, Depends
@@ -7,7 +6,6 @@ from fastapi.responses import StreamingResponse
 from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.schemas.ai import ChatRequest
-from app.services import agent_service, agent_tools
 
 router = APIRouter(prefix="/ai", tags=["AI相关的API"])
 
@@ -22,17 +20,20 @@ async def chat_stream(
     data: ChatRequest,
     current_user: User = Depends(get_current_user),
 ):
-    # 只保存标量 ID，不把鉴权依赖中的 ORM 对象交给流式工具。
-    user_id = current_user.id
+    """AI 对话入口（占位）。
+
+    旧 LangGraph Agent（agent_service / agent_tools）已按 Harness 重构方案 A 移除。
+    新 harness / lab_mcp 搭建完成前，保持路由与鉴权，向前端返回明确错误事件。
+    """
+    _ = current_user, data
 
     async def event_gen():
-        # 核对账号是同步查询，放到线程里，不堵事件循环。
-        # 后面的查库发生在工具线程里，这里不再打开会话。
-        if not await asyncio.to_thread(agent_tools.user_can_chat, user_id):
-            yield _sse_line({"type": "error", "message": "用户不存在或已被禁用，请重新登录"})
-            return
-        async for event in agent_service.stream_agent(user_id, data):
-            yield _sse_line(event)
+        yield _sse_line(
+            {
+                "type": "error",
+                "message": "智能助手正在按 Harness 架构重建中，暂时不可用。请稍后再试。",
+            }
+        )
 
     return StreamingResponse(
         event_gen(),
