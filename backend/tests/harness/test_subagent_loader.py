@@ -1,0 +1,126 @@
+"""subagent loader 单元测试。"""
+
+from __future__ import annotations
+
+import pytest
+import yaml
+from langchain_core.tools import StructuredTool
+
+from harness_engineering.agent.schema import AgentUnavailable
+from harness_engineering.agent.subagents import loader
+
+
+def _tool(name: str):
+    return StructuredTool.from_function(
+        func=lambda: name,
+        name=name,
+        description=name,
+    )
+
+
+def test_load_real_yaml():
+    configs = loader.load_subagent_configs()
+    assert len(configs) == 1
+    assert configs[0]["name"] == "lab-analyst"
+    assert configs[0]["tools"] == ["lab_list", "lab_get_today"]
+
+
+def test_missing_required_field(tmp_path, monkeypatch):
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir()
+    (cfg_dir / "bad.yaml").write_text(
+        yaml.dump({"name": "x", "description": "d", "tools": ["lab_list"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(loader, "CONFIGS_DIR", cfg_dir)
+    with pytest.raises(AgentUnavailable) as exc:
+        loader.load_subagent_configs()
+    assert "必填" in str(exc.value)
+
+
+def test_exact_tool_match_not_substring():
+    configs = [
+        {
+            "name": "lab-analyst",
+            "description": "d",
+            "system_prompt": "p",
+            "tools": ["lab"],
+        }
+    ]
+    tools = [_tool("lab_list"), _tool("lab_get_today")]
+    with pytest.raises(AgentUnavailable) as exc:
+        loader.resolve_subagents(configs, tools)
+    assert "缺少工具" in str(exc.value)
+
+
+def test_missing_mcp_tool_fail_closed():
+    configs = [
+        {
+            "name": "lab-analyst",
+            "description": "d",
+            "system_prompt": "p",
+            "tools": ["lab_list", "lab_get_today"],
+        }
+    ]
+    with pytest.raises(AgentUnavailable):
+        loader.resolve_subagents(configs, [_tool("lab_list")])
+
+
+def test_duplicate_name(tmp_path, monkeypatch):
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir()
+    body = {
+        "name": "lab-analyst",
+        "description": "d",
+        "system_prompt": "p",
+        "tools": ["lab_list"],
+    }
+    (cfg_dir / "a.yaml").write_text(yaml.dump(body), encoding="utf-8")
+    (cfg_dir / "b.yaml").write_text(yaml.dump(body), encoding="utf-8")
+    monkeypatch.setattr(loader, "CONFIGS_DIR", cfg_dir)
+    with pytest.raises(AgentUnavailable) as exc:
+        loader.load_subagent_configs()
+    assert "重复" in str(exc.value)
+
+
+def test_interrupt_on_rejected(tmp_path, monkeypatch):
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir()
+    (cfg_dir / "x.yaml").write_text(
+        yaml.dump(
+            {
+                "name": "x",
+                "description": "d",
+                "system_prompt": "p",
+                "tools": ["lab_list"],
+                "interrupt_on": {"lab_list": {"allowed_decisions": ["approve"]}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(loader, "CONFIGS_DIR", cfg_dir)
+    with pytest.raises(AgentUnavailable) as exc:
+        loader.load_subagent_configs()
+    assert "interrupt_on" in str(exc.value)
+
+
+def test_output_format_in_subagent_prompt():
+    configs = loader.load_subagent_configs()
+    subagents = loader.resolve_subagents(
+        configs,
+        [_tool("lab_list"), _tool("lab_get_today")],
+    )
+    prompt = subagents[0]["system_prompt"]
+    assert "输出契约" in prompt
+    assert "结论" in prompt
+    assert "实验室列表" in prompt
+    assert "数据来源" in prompt
+    assert [t.name for t in subagents[0]["tools"]] == ["lab_list", "lab_get_today"]
+
+
+def test_delegation_context_prompt():
+    configs = loader.load_subagent_configs()
+    text = loader.get_delegation_context_prompt(configs)
+    assert "子 Agent 委派上下文协议" in text
+    assert "lab-analyst" in text
+    assert "question" in text

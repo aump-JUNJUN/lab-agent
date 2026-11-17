@@ -30,4 +30,4 @@ if __name__ == "__main__":
     logging.getLogger("lab_agent.mcp").info(
         "starting MCP server on %s:%s", MCP_HOST, MCP_PORT
     )
-    mcp.run(transport="sse", host=MCP_HOST, port=MCP_PORT)
+    mcp.run(transport="sse", host=MCP_HOST, port=MCP_PORT) # 启动MCP Server，使用SSE协议，监听在MCP_HOST:MCP_PORT

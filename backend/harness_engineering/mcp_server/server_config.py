@@ -11,8 +11,10 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(BASE_DIR / ".env", override=False)
 
+# 业务FastAPI的URL地址 其中：8000 = 业务后端，9100 = MCP 网关，都在本机。
 LAB_API_BASE_URL = os.getenv("LAB_API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
+# MCP Server的地址和端口
 MCP_HOST = os.getenv("LAB_MCP_HOST", "127.0.0.1")
 MCP_PORT = int(os.getenv("LAB_MCP_PORT", "9100"))
 
@@ -21,3 +23,4 @@ HTTP_MAX_CONNECTIONS = int(os.getenv("LAB_MCP_HTTP_MAX_CONNECTIONS", "20"))
 
 if MCP_HOST not in {"127.0.0.1", "localhost"}:
     raise RuntimeError("L0 MCP Server 只允许绑定 127.0.0.1")
+
