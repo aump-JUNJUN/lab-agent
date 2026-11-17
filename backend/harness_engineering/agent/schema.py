@@ -14,8 +14,8 @@ class LabContext(BaseModel):
     role: str
 
 
-    planning = "planning"
 class Phase(str, Enum):
+    planning = "planning"
     executing = "executing"
     reviewing = "reviewing"  # L0 不用，L2 再启用
     result = "result"

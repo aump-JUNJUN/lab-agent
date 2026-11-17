@@ -24,6 +24,7 @@ config.settings = SimpleNamespace(
     LLM_API_KEY="unused",
     LLM_MODEL="mock-model",
     LLM_BASE_URL="http://127.0.0.1/unused",
+    LAB_AGENT_ENABLED=False,
 )
 sys.modules["app.config"] = config
 

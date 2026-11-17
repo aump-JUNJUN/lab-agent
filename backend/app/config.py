@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     LLM_API_KEY: str
     LLM_MODEL: str
     LLM_BASE_URL: str
+    # L0.4：关闭时 /api/ai/chat/stream 退回占位实现
+    LAB_AGENT_ENABLED: bool = False
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env", env_file_encoding="utf-8"

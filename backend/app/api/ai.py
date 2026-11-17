@@ -1,31 +1,42 @@
+"""AI 对话 SSE 入口。"""
+
+from __future__ import annotations
+
+import asyncio
 import json
+import logging
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from app.dependencies.auth import get_current_user
+from app.config import settings
+from app.dependencies.auth import get_current_user_and_token
 from app.models.user import User
 from app.schemas.ai import ChatRequest
+
+logger = logging.getLogger("lab_agent.api.ai")
 
 router = APIRouter(prefix="/ai", tags=["AI相关的API"])
 
 
 def _sse_line(payload: dict) -> str:
-    """拼一条 SSE 帧，以空行结束。"""
-    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+    """拼一条 SSE 帧，以空行结束。给前端发送数据"""
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"   
 
 
-@router.post("/chat/stream")
-async def chat_stream(
-    data: ChatRequest,
-    current_user: User = Depends(get_current_user),
-):
-    """AI 对话入口（占位）。
-
-    旧 LangGraph Agent（agent_service / agent_tools）已按 Harness 重构方案 A 移除。
-    新 harness / lab_mcp 搭建完成前，保持路由与鉴权，向前端返回明确错误事件。
+def _placeholder_response() -> StreamingResponse:
     """
-    _ = current_user, data
+    特性开关关闭时的占位实现（与重建前行为一致）。
+
+    FastAPI的StreamingResponse：
+    StreamingResponse(...)
+    先回 HTTP 响应头：状态 200、Content-Type: text/event-stream 等。告诉浏览器/前端：「我开始推流了，你别等整包 JSON。」 这个StreamingResponse本身不负责每一帧写什么内容，只负责「建立一个可流式写出的管道」。
+    它本身不负责每一帧写什么内容，只负责「建立一个可流式写出的管道」。
+
+    event_gen + yield
+    在这个管道里一帧一帧往外吐。每 yield 一次，就多发出一截 body（例如一条 data: {...}\n\n）。
+    """
 
     async def event_gen():
         yield _sse_line(
@@ -34,6 +45,67 @@ async def chat_stream(
                 "message": "智能助手正在按 Harness 架构重建中，暂时不可用。请稍后再试。",
             }
         )
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/chat/stream")
+async def chat_stream(
+    data: ChatRequest,
+    auth: tuple[User, str] = Depends(get_current_user_and_token),
+):
+    """AI 对话入口：LAB_AGENT_ENABLED 时走 Harness Agent，否则占位。"""
+    current_user, token = auth
+
+    if not settings.LAB_AGENT_ENABLED:
+        return _placeholder_response()
+
+    from harness_engineering.agent.schema import AgentUnavailable, LabContext
+    from harness_engineering.api_view import get_agent_loader
+    from harness_engineering.api_view.stream_adapter import stream_agent_reply
+
+    loader = get_agent_loader()  # 一个进程中只要一个loader(creat_main_agent)，得到单例agent
+    ctx = LabContext(
+        user_id=current_user.id,
+        username=current_user.username,
+        name=current_user.name,
+        role=current_user.role,
+    )
+    thread_id = data.thread_id or uuid4().hex
+
+    async def event_gen():
+        yield _sse_line({"type": "status", "message": "正在准备…"})
+        try:
+            agent = await loader.get(ctx, token) 
+            yield _sse_line({"type": "status", "message": "正在思考…"})
+            async for event in stream_agent_reply(
+                agent,
+                data.messages,
+                thread_id=thread_id,
+                on_auth_expired=lambda: loader.invalidate(ctx, token),
+            ):
+                yield _sse_line(event)
+        except AgentUnavailable as exc:
+            yield _sse_line({"type": "error", "message": str(exc)})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "ai chat stream failed user=%s thread=%s",
+                current_user.id,
+                thread_id,
+            )
+            yield _sse_line(
+                {"type": "error", "message": "智能助手暂时不可用，请稍后重试"}
+            )
 
     return StreamingResponse(
         event_gen(),
