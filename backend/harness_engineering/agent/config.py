@@ -28,7 +28,8 @@ MAX_TOOL_CALLS = int(os.getenv("LAB_AGENT_MAX_TOOL_CALLS", "12"))
 SUBAGENT_MAX_MODEL_CALLS = int(os.getenv("LAB_AGENT_SUBAGENT_MAX_MODEL_CALLS", "8"))
 SUBAGENT_MAX_TOOL_CALLS = int(os.getenv("LAB_AGENT_SUBAGENT_MAX_TOOL_CALLS", "6"))
 
-# 从模型可见工具里拿掉文件/shell；L0 只保留编排类（如 task / write_todos）
+# 从模型可见工具里拿掉文件/shell。
+# task / write_todos 必须留着：委派靠 task，L0.8 待办面板靠 write_todos。
 L0_EXCLUDED_TOOLS = frozenset(
     {
         "ls",

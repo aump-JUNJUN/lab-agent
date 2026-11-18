@@ -37,19 +37,25 @@
               boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)'
             }"
           >
-            <!-- 当前进行中的一句话，如「正在查询开放实验室…」 -->
-            <div
-              v-if="item.role === 'assistant' && item.status"
-              style="margin-bottom: 6px; font-size: 12px; color: #909399"
-            >
-              {{ item.status }}
-            </div>
-            <!-- 本轮已发生的过程列表，只展示不回传给后端 -->
-            <div
-              v-if="item.role === 'assistant' && item.steps?.length"
-              style="margin-bottom: 8px; font-size: 12px; color: #909399; line-height: 1.5"
-            >
-              <div v-for="(step, i) in item.steps" :key="i">· {{ step }}</div>
+            <div v-if="showProcess(item)" style="margin-bottom: 8px">
+              <button
+                type="button"
+                style="border: none; background: transparent; padding: 0; color: #909399; font-size: 12px; cursor: pointer"
+                @click="item.processOpen = !item.processOpen"
+              >{{ item.processOpen ? '过程 ▾' : '过程 ▸' }}</button>
+              <div v-show="item.processOpen" style="margin-top: 6px">
+                <div v-if="item.status" style="margin-bottom: 6px; font-size: 12px; color: #909399">
+                  {{ item.status }}
+                </div>
+                <PhaseBar v-if="item.phase" :phase="item.phase" />
+                <TodoListPanel :todos="item.todos || []" />
+                <div
+                  v-if="item.steps?.length"
+                  style="margin-top: 6px; font-size: 12px; color: #909399; line-height: 1.5"
+                >
+                  <div v-for="(step, i) in item.steps" :key="i">· {{ step }}</div>
+                </div>
+              </div>
             </div>
             <div v-html="parseMarkdown(item.content)"></div>
           </div>
@@ -74,6 +80,8 @@
 <script setup>
 import { chatStreamApi } from '@/api/ai'
 import { agentErrorText } from '@/constants/agentErrors'
+import PhaseBar from '@/components/agent/PhaseBar.vue'
+import TodoListPanel from '@/components/agent/TodoListPanel.vue'
 import { ref, reactive, nextTick, watch, onMounted } from 'vue'
 import { getUserInfo } from '@/utils/auth'
 import { ElMessage } from 'element-plus'
@@ -143,6 +151,22 @@ watch(
 
 onMounted(scrollToBottom)
 
+const showProcess = (item) =>
+  item.role === 'assistant' && (item.phase || item.steps?.length || item.todos?.length)
+
+const pushStep = (assistant, evt) => {
+  if (evt.name === 'write_todos') return
+  const label = evt.label || evt.name || '工具'
+  if (evt.type === 'tool_start') {
+    assistant.status = `正在${label}…`
+    assistant.steps.push(`开始：${label}`)
+  } else if (evt.type === 'tool_end') {
+    assistant.status = `${label}完成`
+    assistant.steps.push(`完成：${label}`)
+    if (evt.preview) assistant.steps.push(`输出结果${evt.preview}`)
+  }
+}
+
 const handleSend = async () => {
   const text = input.value.trim()
   if (!text || loading.value) return
@@ -155,9 +179,13 @@ const handleSend = async () => {
   // 必须用 reactive：普通对象 push 后再改字段，视图可能不更新
   const assistant = reactive({
     role: 'assistant',
-    content: '', // 正文：靠 token 一点点拼
-    status: '正在思考…', // 当前状态文案
-    steps: [] // 过程流水，不进下次 history
+    content: '',
+    status: '正在思考…',
+    steps: [],
+    phase: 'thinking',
+    phaseLabel: '思考中',
+    todos: [],
+    processOpen: true
   })
   messages.value.push(assistant)
 
@@ -172,25 +200,30 @@ const handleSend = async () => {
     await chatStreamApi({ messages: history }, (evt) => {
       if (evt.type === 'status') {
         assistant.status = evt.message || '正在思考…'
-      } else if (evt.type === 'tool_start') {
-        const label = evt.label || evt.name || '工具'
-        assistant.status = `正在${label}…`
-        assistant.steps.push(`开始：${label}`)
-      } else if (evt.type === 'tool_end') {
-        const label = evt.label || evt.name || '工具'
-        assistant.status = `${label}完成`
-        assistant.steps.push(`完成：${label}`)
-        if (evt.preview) {
-          assistant.steps.push(`输出结果${evt.preview}`)
+      } else if (evt.type === 'phase') {
+        if (evt.phase && evt.phase !== assistant.phase) {
+          assistant.phase = evt.phase
+          assistant.phaseLabel = evt.label || ''
         }
+      } else if (evt.type === 'todo_update') {
+        if (Array.isArray(evt.todos) && evt.todos.length) {
+          assistant.todos = evt.todos
+        }
+      } else if (evt.type === 'tool_start' || evt.type === 'tool_end') {
+        pushStep(assistant, evt)
       } else if (evt.type === 'token') {
-        assistant.content += evt.content || '' // 打字机：追加，不是覆盖
-        assistant.status = '' // 开始出字后清掉「正在…」，避免叠在一起
+        assistant.content += evt.content || ''
+        assistant.status = ''
       } else if (evt.type === 'done') {
         assistant.status = ''
-        // 注意：不要在这里再 append 一整段正文，否则会双份
+        if (!assistant.phase || assistant.phase === 'thinking') {
+          assistant.phase = 'result'
+          assistant.phaseLabel = '已完成'
+        }
+        assistant.processOpen = false
       } else if (evt.type === 'error') {
         assistant.status = ''
+        assistant.processOpen = true
         const text = agentErrorText(evt.error_code, evt.message)
         if (!assistant.content) {
           assistant.content = text

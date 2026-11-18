@@ -27,6 +27,12 @@ from typing import Any, Literal
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.schemas.ai import ChatMessage
+from harness_engineering.api_view.harness_frames import (
+    HarnessCursor,
+    frames_from_values,
+    namespace_is_subgraph,
+    unpack_stream_item,
+)
 from harness_engineering.api_view.trace_recorder import TurnTrace
 
 logger = logging.getLogger("lab_agent.api_view.stream")
@@ -365,6 +371,195 @@ async def adapt_events(
         raise
 
 
+def _split_message_chunk(chunk: Any) -> tuple[Any, dict]:
+    """messages 模式的 chunk 一般是 (message, metadata)。"""
+    if isinstance(chunk, tuple) and len(chunk) == 2:
+        message, metadata = chunk
+        return message, metadata if isinstance(metadata, dict) else {}
+    return chunk, {}
+
+
+def _tool_calls_of(message: Any) -> list[dict]:
+    calls = list(getattr(message, "tool_calls", None) or [])
+    if calls:
+        return [c for c in calls if isinstance(c, dict)]
+    found: list[dict] = []
+    for piece in getattr(message, "tool_call_chunks", None) or []:
+        if not isinstance(piece, dict):
+            continue
+        call_id = piece.get("id") or ""
+        name = piece.get("name") or ""
+        if call_id and name:
+            found.append({"id": call_id, "name": name, "args": piece.get("args") or {}})
+    return found
+
+
+def _is_tool_message(message: Any) -> bool:
+    return getattr(message, "type", None) == "tool" or message.__class__.__name__ == "ToolMessage"
+
+
+def _is_ai_message(message: Any) -> bool:
+    return isinstance(message, AIMessage) or getattr(message, "type", None) == "ai"
+
+
+async def adapt_graph_stream(
+    stream: AsyncIterator[Any],
+    *,
+    thread_id: str,
+    token_mode: Literal["stream", "buffered"] = "stream",
+    main_nodes: set[str] | None = None,
+    on_auth_expired: Callable[[], None] | None = None,
+    trace: TurnTrace | None = None,
+) -> AsyncIterator[dict]:
+    """把 astream(messages+values) 映射成现有 SSE dict。
+
+    子图的 phase/todos 丢掉。子图里的工具步骤仍推给前端。
+    子图模型正文不作为用户 token。
+    """
+    cursor = HarnessCursor()
+    emitted_token = False
+    buffered_text = ""
+    final_text = ""
+    seen_tool_starts: set[str] = set()
+
+    try:
+        async with aclosing(stream) as events:
+            async for raw in events:
+                namespace, mode, chunk = unpack_stream_item(raw)
+
+                if mode == "values":
+                    if namespace_is_subgraph(namespace):
+                        continue
+                    if isinstance(chunk, dict):
+                        text = _final_ai_text(chunk)
+                        if text:
+                            final_text = text
+                    for frame in frames_from_values(chunk, cursor):
+                        yield frame
+                    continue
+
+                if mode != "messages":
+                    continue
+
+                message, metadata = _split_message_chunk(chunk)
+                subgraph = namespace_is_subgraph(namespace)
+
+                if _is_ai_message(message):
+                    if not subgraph and _is_main_agent_chunk(metadata, main_nodes):
+                        text = _chunk_text(message)
+                        if text:
+                            if token_mode == "stream":
+                                emitted_token = True
+                                if trace is not None:
+                                    trace.mark_token()
+                                yield {"type": "token", "content": text}
+                            else:
+                                buffered_text += text
+                                
+                    for call in _tool_calls_of(message):
+                        call_id = str(call.get("id") or "")
+                        name = str(call.get("name") or "")
+                        if not name or not call_id or call_id in seen_tool_starts:
+                            continue
+                        seen_tool_starts.add(call_id)
+                        args = call.get("args")
+                        if trace is not None:
+                            trace.tool_start(name, call_id, args)
+                        try:
+                            args_preview = json.dumps(args, ensure_ascii=False)[:300]
+                        except TypeError:
+                            args_preview = str(args)[:300]
+                        label = _tool_label(name)
+                        yield {
+                            "type": "tool_start",
+                            "name": name,
+                            "label": label,
+                            "tool_call_id": call_id,
+                        }
+                        yield {
+                            "type": "tool_args",
+                            "name": name,
+                            "tool_call_id": call_id,
+                            "args_preview": args_preview,
+                        }
+
+                if _is_tool_message(message):
+                    name = str(getattr(message, "name", None) or "tool")
+                    call_id = str(getattr(message, "tool_call_id", None) or "")
+                    output = getattr(message, "content", message)
+                    ok, error_code, src = _parse_tool_error(output)
+                    if trace is not None:
+                        trace.tool_end(
+                            name,
+                            call_id,
+                            ok=ok,
+                            error_code=error_code,
+                            result=src,
+                        )
+                    preview = _preview_text(src, ok=ok)
+                    label = _tool_label(name)
+                    result: dict[str, Any] = {
+                        "type": "tool_result",
+                        "name": name,
+                        "tool_call_id": call_id,
+                        "ok": ok,
+                        "preview": preview,
+                    }
+                    if error_code:
+                        result["error_code"] = error_code
+                    yield result
+                    yield {
+                        "type": "tool_end",
+                        "name": name,
+                        "label": label,
+                        "tool_call_id": call_id,
+                        "preview": preview,
+                    }
+                    if error_code in _FATAL_AUTH:
+                        if on_auth_expired:
+                            on_auth_expired()
+                        raise _StopStream(error_code, src)
+                    if error_code in _FATAL_UPSTREAM:
+                        raise _StopStream(error_code, src)
+
+        if token_mode == "buffered":
+            text = buffered_text or final_text
+            if text:
+                emitted_token = True
+                if trace is not None:
+                    trace.mark_token()
+                yield {"type": "token", "content": text}
+        elif not emitted_token and final_text:
+            emitted_token = True
+            if trace is not None:
+                trace.mark_token()
+            yield {"type": "token", "content": final_text}
+
+        if not emitted_token:
+            if trace is not None:
+                trace.finish("error", "EMPTY_ANSWER", "EMPTY_ANSWER")
+            await _flush_trace(trace)
+            yield {"type": "error", "error_code": "EMPTY_ANSWER"}
+            return
+
+        if trace is not None:
+            trace.finish("success")
+        await _flush_trace(trace)
+        yield {"type": "done", "thread_id": thread_id}
+
+    except _StopStream as stop:
+        if trace is not None:
+            trace.finish("error", stop.error_code, stop.detail)
+        await _flush_trace(trace)
+        yield {"type": "error", "error_code": stop.error_code}
+        return
+
+    except asyncio.CancelledError:
+        if trace is not None:
+            trace.finish("cancelled", "CANCELLED", "客户端断开")
+        raise
+
+
 def _to_lc_messages(messages: list[ChatMessage]) -> list:
     """前端 ChatMessage → LangChain HumanMessage / AIMessage。"""
     out = []
@@ -386,18 +581,22 @@ async def stream_agent_reply(
     on_auth_expired: Callable[[], None] | None = None,
     trace: TurnTrace | None = None,
 ) -> AsyncIterator[dict]:
-    """给 ai.py 用的入口：跑 Agent 流 → adapt_events → 逐个 yield 前端事件。
+    """给 ai.py 用的入口：一次 astream(messages+values) → 前端事件。
 
     ai.py 侧再：
         async for event in stream_agent_reply(...):
             yield f"data: {json.dumps(event)}\\n\\n"
+
+    adapt_events 仍留给 astream_events 单测，线上不再走它。
     """
     inputs = {"messages": _to_lc_messages(messages)}
-    events = agent.astream_events(inputs, version="v2")  
-
-    # 返回一个异步迭代器，每个元素是一个事件字典，事件字典包含type、name、data、metadata、run_id等字段
-    async for item in adapt_events(
-        events,
+    graph_stream = agent.astream(
+        inputs,
+        stream_mode=["messages", "values"],
+        subgraphs=True,
+    )
+    async for item in adapt_graph_stream(
+        graph_stream,
         thread_id=thread_id,
         token_mode=token_mode,
         main_nodes=main_nodes,
