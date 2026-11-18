@@ -71,7 +71,7 @@ class LabGuardMiddleware(AgentMiddleware):
 
     def before_agent(self, state, runtime):
         if self._ctx.role != "student":
-            raise AgentUnavailable("当前角色暂不支持智能助手")
+            raise AgentUnavailable("AGENT_NOT_READY", "当前角色暂不支持智能助手")
         logger.info(
             "guard ok user_id=%s role=%s allowed_tools=%s",
             self._ctx.user_id,

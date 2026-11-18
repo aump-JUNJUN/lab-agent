@@ -40,10 +40,9 @@ def test_error_is_terminal_shape():
         {
             "type": "error",
             "error_code": "AUTH_EXPIRED",
-            "message": "登录已失效，请重新登录",
         }
     )
     event = _parse([frame])[0]
     assert event["type"] == "error"
-    assert event["message"]
     assert event["error_code"] == "AUTH_EXPIRED"
+    assert "message" not in event

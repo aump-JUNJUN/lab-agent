@@ -22,4 +22,12 @@ class Phase(str, Enum):
 
 
 class AgentUnavailable(Exception):
-    """Agent 无法创建、工具不可用或角色不允许。"""
+    """Agent 无法创建、工具不可用或角色不允许。
+
+    code 给 SSE；detail 只进日志和 trace。
+    """
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(detail or code)

@@ -40,18 +40,22 @@ _TOOL_LABELS = {
     "write_todos": "更新任务清单",
 }
 
+
 # 工具返回 JSON 里带这些 error_code 时，整轮 SSE 直接停（不再推 token/done）
 _FATAL_AUTH = frozenset({"AUTH_REQUIRED", "AUTH_EXPIRED"})
 _FATAL_UPSTREAM = frozenset({"UPSTREAM_UNAVAILABLE"})
 
 
 class _StopStream(Exception):
-    """适配器内部：遇到致命工具错误时跳出事件循环，改推一条 error。"""
+    """适配器内部：遇到致命工具错误时跳出事件循环，改推一条 error。
 
-    def __init__(self, message: str, error_code: str | None = None):
-        self.message = message
+    SSE 只带 error_code。detail 是工具 JSON 里的短原因，只进 trace。
+    """
+
+    def __init__(self, error_code: str, detail: str = ""):
         self.error_code = error_code
-        super().__init__(message)
+        self.detail = detail or error_code
+        super().__init__(self.detail)
 
 
 def _tool_label(name: str) -> str:
@@ -252,6 +256,7 @@ async def adapt_events(
                     continue
 
                 # ---- 工具结束：结果预览；致命错误则停流 ----
+                # on_tool_end 这段抠出来的码，主要就是工具调到 http_base.api_get 时抛出来的那几类。
                 if kind == "on_tool_end":
                     output = data.get("output")
                     ok, error_code, src = _parse_tool_error(output)
@@ -282,14 +287,12 @@ async def adapt_events(
                         "tool_call_id": run_id,
                         "preview": preview,
                     }
-                    if error_code in _FATAL_AUTH:
+                    if error_code in _FATAL_AUTH:  # 终止级：不再推 token/done
                         if on_auth_expired:
                             on_auth_expired()
-                        raise _StopStream("登录已失效，请重新登录", error_code)
+                        raise _StopStream(error_code, src)
                     if error_code in _FATAL_UPSTREAM:
-                        raise _StopStream(
-                            "实验室服务暂不可用，请稍后重试", error_code
-                        )
+                        raise _StopStream(error_code, src)
                     continue
 
                 # ---- 模型增量吐字：只收主 Agent ----
@@ -337,13 +340,9 @@ async def adapt_events(
 
         if not emitted_token:
             if trace is not None:
-                trace.finish("error", "EMPTY_ANSWER", "未能生成回答，请换个问法。")
+                trace.finish("error", "EMPTY_ANSWER", "EMPTY_ANSWER")
             await _flush_trace(trace)  # 触发落盘的相关内容
-            yield {
-                "type": "error",
-                "error_code": "EMPTY_ANSWER",
-                "message": "未能生成回答，请换个问法。",
-            }
+            yield {"type": "error", "error_code": "EMPTY_ANSWER"}
             return
 
         if trace is not None:
@@ -355,14 +354,11 @@ async def adapt_events(
     except _StopStream as stop:
         # 致命错误：先落 trace，再只推 error（不推 done）
         if trace is not None:
-            trace.finish("error", stop.error_code, stop.message)
+            trace.finish("error", stop.error_code, stop.detail)
         await _flush_trace(trace)
-        payload: dict[str, Any] = {"type": "error", "message": stop.message}
-        if stop.error_code:
-            payload["error_code"] = stop.error_code
-        yield payload
+        yield {"type": "error", "error_code": stop.error_code}
         return
-        
+
     except asyncio.CancelledError:
         if trace is not None:
             trace.finish("cancelled", "CANCELLED", "客户端断开")

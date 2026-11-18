@@ -62,7 +62,6 @@ def _placeholder_response() -> StreamingResponse:
             {
                 "type": "error",
                 "error_code": "AGENT_DISABLED",
-                "message": "智能助手正在按 Harness 架构重建中，暂时不可用。请稍后再试。",
             }
         )
 
@@ -130,14 +129,21 @@ async def chat_stream(
                 trace=trace,
             ):
                 yield _sse_line(event)
+                
         except AgentUnavailable as exc:
-            trace.finish("error", "AGENT_UNAVAILABLE", str(exc))
+            trace.finish("error", exc.code, exc.detail)
+            logger.warning(
+                "agent unavailable user=%s request=%s code=%s detail=%s",
+                current_user.id,
+                request_id,
+                exc.code,
+                exc.detail,
+            )
             await _flush_trace_safely(trace, request_id)
             yield _sse_line(
                 {
                     "type": "error",
-                    "error_code": "AGENT_UNAVAILABLE",
-                    "message": str(exc),
+                    "error_code": exc.code,
                 }
             )
         except asyncio.CancelledError:
@@ -145,7 +151,7 @@ async def chat_stream(
             raise
 
         except Exception:
-            trace.finish("error", "AGENT_RUNTIME_ERROR", "智能助手暂时不可用")
+            trace.finish("error", "AGENT_RUNTIME_ERROR", "AGENT_RUNTIME_ERROR")
             logger.exception(
                 "ai chat stream failed user=%s request=%s thread=%s",
                 current_user.id,
@@ -157,7 +163,6 @@ async def chat_stream(
                 {
                     "type": "error",
                     "error_code": "AGENT_RUNTIME_ERROR",
-                    "message": "智能助手暂时不可用，请稍后重试",
                 }
             )
         finally:

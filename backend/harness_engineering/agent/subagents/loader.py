@@ -28,14 +28,14 @@ def _validate_subagent_config(config: dict[str, Any]) -> None:
     """校验必填字段；L0 不允许 interrupt_on（HITL 留给更后面的层）。"""
     missing = [f for f in REQUIRED_FIELDS if f not in config or not config[f]]
     if missing:
-        raise AgentUnavailable(f"子 Agent 配置缺少必填字段：{missing}")
+        raise AgentUnavailable("AGENT_NOT_READY", f"子 Agent 配置缺少必填字段：{missing}")
     if not isinstance(config["tools"], list) or not all(
         isinstance(t, str) and t for t in config["tools"]
     ):
-        raise AgentUnavailable("子 Agent tools 必须是非空字符串列表")
+        raise AgentUnavailable("AGENT_NOT_READY", "子 Agent tools 必须是非空字符串列表")
     interrupt_on = config.get("interrupt_on")
     if interrupt_on:
-        raise AgentUnavailable("L0 不支持 interrupt_on")
+        raise AgentUnavailable("AGENT_NOT_READY", "L0 不支持 interrupt_on")
 
 
 def _get_output_format(config: dict[str, Any]) -> dict[str, Any] | None:
@@ -65,7 +65,7 @@ def build_output_contract_prompt(config: dict[str, Any]) -> str:
     if not isinstance(sections, list) or not sections:
         return ""
     if not all(isinstance(s, str) for s in sections):
-        raise AgentUnavailable("output_format.sections 必须是字符串列表")
+        raise AgentUnavailable("AGENT_NOT_READY", "output_format.sections 必须是字符串列表")
 
     lines = [
         "\n\n## 输出契约",
@@ -86,22 +86,26 @@ def load_subagent_configs() -> list[dict[str, Any]]:
 
     yaml_files = sorted(CONFIGS_DIR.glob("*.yaml"))
     if not yaml_files:
-        raise AgentUnavailable("未找到子 Agent YAML 配置")
+        raise AgentUnavailable("AGENT_NOT_READY", "未找到子 Agent YAML 配置")
 
     for yaml_file in yaml_files:
         try:
             with open(yaml_file, encoding="utf-8") as f:
                 config = yaml.safe_load(f)
         except Exception as exc:
-            raise AgentUnavailable(f"无法解析子 Agent 配置：{yaml_file.name}") from exc
+            raise AgentUnavailable(
+                "AGENT_NOT_READY", f"无法解析子 Agent 配置：{yaml_file.name}"
+            ) from exc
 
         if not isinstance(config, dict):
-            raise AgentUnavailable(f"子 Agent 配置必须是对象：{yaml_file.name}")
+            raise AgentUnavailable(
+                "AGENT_NOT_READY", f"子 Agent 配置必须是对象：{yaml_file.name}"
+            )
 
         _validate_subagent_config(config)
         name = config["name"]
         if name in seen_names:
-            raise AgentUnavailable(f"子 Agent 名字重复：{name}")
+            raise AgentUnavailable("AGENT_NOT_READY", f"子 Agent 名字重复：{name}")
         seen_names.add(name)
         configs.append(config)
 
@@ -126,7 +130,7 @@ def resolve_subagents(
     for config in configs:
         missing = [name for name in config["tools"] if name not in by_name]
         if missing:
-            raise AgentUnavailable(f"子 Agent 缺少工具：{missing}")
+            raise AgentUnavailable("AGENT_NOT_READY", f"子 Agent 缺少工具：{missing}")
 
         # dict.fromkeys：保序去重
         tools = [by_name[name] for name in dict.fromkeys(config["tools"])]

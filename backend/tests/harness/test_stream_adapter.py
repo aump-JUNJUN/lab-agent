@@ -135,7 +135,8 @@ def test_auth_expired_stops_without_done():
     )
     assert invalidated["n"] == 1
     assert out[-1]["type"] == "error"
-    assert "登录" in out[-1]["message"]
+    assert out[-1]["error_code"] == "AUTH_EXPIRED"
+    assert "message" not in out[-1]
     assert not any(e.get("type") == "done" for e in out)
     assert not any(e.get("type") == "token" for e in out)
 

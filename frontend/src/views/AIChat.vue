@@ -73,6 +73,7 @@
 
 <script setup>
 import { chatStreamApi } from '@/api/ai'
+import { agentErrorText } from '@/constants/agentErrors'
 import { ref, reactive, nextTick, watch, onMounted } from 'vue'
 import { getUserInfo } from '@/utils/auth'
 import { ElMessage } from 'element-plus'
@@ -190,10 +191,11 @@ const handleSend = async () => {
         // 注意：不要在这里再 append 一整段正文，否则会双份
       } else if (evt.type === 'error') {
         assistant.status = ''
+        const text = agentErrorText(evt.error_code, evt.message)
         if (!assistant.content) {
-          assistant.content = evt.message || '请求失败'
+          assistant.content = text
         }
-        ElMessage.error(evt.message || '请求失败')
+        ElMessage.error(text)
       }
       scrollToBottom()
     })

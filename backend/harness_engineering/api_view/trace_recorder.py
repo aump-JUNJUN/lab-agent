@@ -112,6 +112,11 @@ class TurnTrace:
     一轮请求的收集器。finish 只认第一次；flush 幂等。
     这一轮进入 Agent 的请求，从开始记到落盘结束。
     ai.py 在学生且开关打开后创建一个。适配器只往上面记事件，不在这里决定推什么 SSE。
+
+    属性和方法的设计内容
+    on_tool_start、on_tool_end、on_chat_model_stream、on_chain_end 这些名字是 LangChain 规定的事件名。
+    astream_events(..., version="v2") 是 LangGraph 图上的方法，因为这个 Agent 本身就是一张图。
+    进而报错也跟着走这些事件。
     """
 
     def __init__(

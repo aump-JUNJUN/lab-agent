@@ -153,7 +153,7 @@ def test_switch_off_placeholder(db):
     assert len(events) == 1
     assert events[0]["type"] == "error"
     assert events[0]["error_code"] == "AGENT_DISABLED"
-    assert "Harness" in events[0]["message"]
+    assert "message" not in events[0]
 
 
 def test_admin_rejected_with_403_json(db):
@@ -185,7 +185,9 @@ def test_enabled_agent_unavailable(db, monkeypatch):
 
     class FakeLoader:
         async def get(self, ctx, token):
-            raise AgentUnavailable("业务工具暂不可用，请稍后重试")
+            raise AgentUnavailable(
+                "AGENT_TOOLS_UNAVAILABLE", "业务工具暂不可用，请稍后重试"
+            )
 
         def invalidate(self, ctx, token):
             return None
@@ -216,7 +218,8 @@ def test_enabled_agent_unavailable(db, monkeypatch):
     events = _parse_sse(body)
     assert events[0]["type"] == "status"
     assert any(e.get("type") == "error" for e in events)
-    assert any(e.get("error_code") == "AGENT_UNAVAILABLE" for e in events)
+    assert any(e.get("error_code") == "AGENT_TOOLS_UNAVAILABLE" for e in events)
+    assert all("message" not in e for e in events if e.get("type") == "error")
     assert not any(e.get("type") == "done" for e in events)
     # 清理，避免污染其它用例
     settings.LAB_AGENT_ENABLED = False
@@ -424,7 +427,9 @@ def test_agent_unavailable_writes_error_trace(db, monkeypatch, tmp_path):
 
     class BoomLoader:
         async def get(self, ctx, token):
-            raise AgentUnavailable("业务工具暂不可用，请稍后重试")
+            raise AgentUnavailable(
+                "AGENT_TOOLS_UNAVAILABLE", "业务工具暂不可用，请稍后重试"
+            )
 
         def invalidate(self, ctx, token):
             return None
@@ -438,13 +443,15 @@ def test_agent_unavailable_writes_error_trace(db, monkeypatch, tmp_path):
     ) as res:
         body = "".join(res.iter_text())
     events = _parse_sse(body)
-    assert any(e.get("error_code") == "AGENT_UNAVAILABLE" for e in events)
+    assert any(e.get("error_code") == "AGENT_TOOLS_UNAVAILABLE" for e in events)
+    assert all("message" not in e for e in events if e.get("type") == "error")
     assert not any(e.get("type") == "done" for e in events)
     lines = _trace_lines(tmp_path)
     assert len(lines) == 1
     rec = json.loads(lines[0])
     assert rec["outcome"] == "error"
-    assert rec["error"]["code"] == "AGENT_UNAVAILABLE"
+    assert rec["error"]["code"] == "AGENT_TOOLS_UNAVAILABLE"
+    assert rec["error"]["message"] == "业务工具暂不可用，请稍后重试"
     settings.LAB_AGENT_ENABLED = False
 
 

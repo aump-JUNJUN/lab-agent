@@ -96,7 +96,7 @@ def test_api_get_business_code_error(monkeypatch):
         _run(http_base.api_get("/api/lab/list", auth="Bearer tok"))
     payload = json.loads(str(exc.value))
     assert payload["error_code"] == "BUSINESS_ERROR"
-    assert payload["message"] == "无权限"
+    assert payload["message"] == "业务查询未成功"
     _run(client.aclose())
 
 

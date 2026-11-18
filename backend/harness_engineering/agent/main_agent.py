@@ -41,13 +41,13 @@ ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
 async def create_main_agent(ctx: LabContext, user_token: str):
 
     if ctx.role != "student":
-        raise AgentUnavailable("当前角色暂不支持智能助手")
+        raise AgentUnavailable("AGENT_NOT_READY", "当前角色暂不支持智能助手")
     if not user_token.strip():
-        raise AgentUnavailable("缺少登录凭证")
+        raise AgentUnavailable("AUTH_REQUIRED", "缺少登录凭证")
 
     mcp_tools = await load_mcp_tools(user_token)
     if not mcp_tools:
-        raise AgentUnavailable("业务工具暂不可用，请稍后重试")
+        raise AgentUnavailable("AGENT_TOOLS_UNAVAILABLE", "业务工具暂不可用，请稍后重试")
 
     names = {tool.name for tool in mcp_tools}
 
@@ -57,14 +57,18 @@ async def create_main_agent(ctx: LabContext, user_token: str):
     extra = names - ALLOWED_READ_TOOLS
     if missing or missing_private:
         raise AgentUnavailable(
-            f"缺少必要工具：{sorted(missing | missing_private)}"
+            "AGENT_NOT_READY",
+            f"缺少必要工具：{sorted(missing | missing_private)}",
         )
     if extra:
-        raise AgentUnavailable(f"出现未授权工具：{sorted(extra)}")
+        raise AgentUnavailable(
+            "AGENT_NOT_READY",
+            f"出现未授权工具：{sorted(extra)}",
+        )
 
     configs = load_subagent_configs()
     if not configs:
-        raise AgentUnavailable("子 Agent 配置不可用")
+        raise AgentUnavailable("AGENT_NOT_READY", "子 Agent 配置不可用")
 
     # YAML 精确匹配工具名；私有工具只会进 training-analyst
     subagents = resolve_subagents(configs, mcp_tools)
@@ -103,4 +107,4 @@ async def create_main_agent(ctx: LabContext, user_token: str):
         raise
     except Exception as exc:
         logger.exception("create_main_agent failed")
-        raise AgentUnavailable("助手初始化失败") from exc
+        raise AgentUnavailable("AGENT_NOT_READY", "助手初始化失败") from exc

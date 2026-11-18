@@ -16,6 +16,7 @@ from .server_config import HTTP_MAX_CONNECTIONS, HTTP_TIMEOUT, LAB_API_BASE_URL
 logger = logging.getLogger("lab_agent.mcp.http")
 
 # 可被 stream_adapter 检索的错误标记（JSON 字符串）
+# 老接口还是原来的 {code, message, data}。MCP 发现失败后，改写成 error_code 加一句短原因，用 ToolError 交回给模型。
 AUTH_REQUIRED = json.dumps(
     {"error_code": "AUTH_REQUIRED", "message": "缺少 Authorization"},
     ensure_ascii=False,
@@ -120,6 +121,7 @@ async def api_get(
         # JWT 过期或无效：流适配器看到 AUTH_EXPIRED 会停推并清 Agent 缓存
         logger.info("upstream 401 path=%s elapsed_ms=%s", path, elapsed_ms)
         raise ToolError(AUTH_EXPIRED)
+
     if response.status_code >= 500:
         # 业务服务挂了或内部错误
         logger.warning(
@@ -129,6 +131,7 @@ async def api_get(
             elapsed_ms,
         )
         raise ToolError(UPSTREAM_UNAVAILABLE)
+        
     if response.status_code != 200:
         # 其它非 200（如 404/403 的 HTTP 形态）→ 笼统业务 HTTP 错误
         logger.warning(
@@ -149,13 +152,20 @@ async def api_get(
     if not isinstance(payload, dict):
         raise ToolError(BAD_RESPONSE)
     if payload.get("code") != 200:
-        # HTTP 200 但业务失败（Response.success/fail 那套 code）
-        # message 透传给 Agent，便于如实告诉用户
+        # HTTP 200 但业务 code 不是 200。短原因给模型和 trace，不把页面文案送进聊天框。
+        logger.info(
+            "upstream business code path=%s code=%s elapsed_ms=%s",
+            path,
+            payload.get("code"),
+            elapsed_ms,
+        )
+
+        # http_base 按这个格式写，stream_adapter 的 _parse_tool_error 按这个格式读。两边约定好了，模型拿到的就是这段文字。
         raise ToolError(
             json.dumps(
                 {
                     "error_code": "BUSINESS_ERROR",
-                    "message": payload.get("message") or "查询失败",
+                    "message": "业务查询未成功",
                 },
                 ensure_ascii=False,
             )

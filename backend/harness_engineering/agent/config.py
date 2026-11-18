@@ -68,7 +68,7 @@ def configure_deepagents() -> None:
 def get_llm() -> ChatOpenAI:
     """从 app.settings 构造 ChatOpenAI；缺 key 则 AgentUnavailable。"""
     if not settings.LLM_API_KEY:
-        raise AgentUnavailable("LLM 未配置，助手暂不可用")
+        raise AgentUnavailable("LLM_UNCONFIGURED", "LLM 未配置，助手暂不可用")
     return ChatOpenAI(
         model=settings.LLM_MODEL,
         base_url=settings.LLM_BASE_URL,
