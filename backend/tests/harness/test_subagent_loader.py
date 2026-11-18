@@ -20,9 +20,10 @@ def _tool(name: str):
 
 def test_load_real_yaml():
     configs = loader.load_subagent_configs()
-    assert len(configs) == 1
-    assert configs[0]["name"] == "lab-analyst"
-    assert configs[0]["tools"] == ["lab_list", "lab_get_today"]
+    by_name = {c["name"]: c for c in configs}
+    assert set(by_name) == {"lab-analyst", "training-analyst"}
+    assert by_name["lab-analyst"]["tools"] == ["lab_list", "lab_get_today"]
+    assert by_name["training-analyst"]["tools"] == ["training_list_mine"]
 
 
 def test_missing_required_field(tmp_path, monkeypatch):
@@ -108,14 +109,27 @@ def test_output_format_in_subagent_prompt():
     configs = loader.load_subagent_configs()
     subagents = loader.resolve_subagents(
         configs,
-        [_tool("lab_list"), _tool("lab_get_today")],
+        [
+            _tool("lab_list"),
+            _tool("lab_get_today"),
+            _tool("training_list_mine"),
+        ],
     )
-    prompt = subagents[0]["system_prompt"]
-    assert "输出契约" in prompt
-    assert "结论" in prompt
-    assert "实验室列表" in prompt
-    assert "数据来源" in prompt
-    assert [t.name for t in subagents[0]["tools"]] == ["lab_list", "lab_get_today"]
+    by_name = {s["name"]: s for s in subagents}
+    lab_prompt = by_name["lab-analyst"]["system_prompt"]
+    assert "输出契约" in lab_prompt
+    assert "结论" in lab_prompt
+    assert "实验室列表" in lab_prompt
+    assert "数据来源" in lab_prompt
+    assert [t.name for t in by_name["lab-analyst"]["tools"]] == [
+        "lab_list",
+        "lab_get_today",
+    ]
+    train_prompt = by_name["training-analyst"]["system_prompt"]
+    assert "培训记录" in train_prompt
+    assert [t.name for t in by_name["training-analyst"]["tools"]] == [
+        "training_list_mine"
+    ]
 
 
 def test_delegation_context_prompt():
@@ -123,4 +137,5 @@ def test_delegation_context_prompt():
     text = loader.get_delegation_context_prompt(configs)
     assert "子 Agent 委派上下文协议" in text
     assert "lab-analyst" in text
+    assert "training-analyst" in text
     assert "question" in text

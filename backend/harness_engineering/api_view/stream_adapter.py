@@ -1,4 +1,18 @@
-"""LangChain astream_events → 前端 SSE 事件 dict。"""
+"""LangChain astream_events → 前端 SSE 事件 dict。
+
+在整条链上的位置（翻译官）：
+
+  Agent.astream_events（框架内部事件）
+        ↓
+  adapt_events / stream_agent_reply   ← 本文件
+        ↓
+  {type: token|tool_start|done|error|...}  （不含 data: 前缀）
+        ↓
+  ai.py 再包成 SSE：data: {...}\\n\\n 推给前端
+
+本文件不造 Agent、不连 MCP；只做事件形状转换 + 致命错误终止。
+
+"""
 
 from __future__ import annotations
 
@@ -16,18 +30,23 @@ from app.schemas.ai import ChatMessage
 
 logger = logging.getLogger("lab_agent.api_view.stream")
 
+# 工具名 → 前端步骤条上的中文文案
 _TOOL_LABELS = {
     "lab_list": "查询实验室",
     "lab_get_today": "查询今日开放",
+    "training_list_mine": "查询我的培训记录",
     "task": "委派分析",
     "write_todos": "更新任务清单",
 }
 
+# 工具返回 JSON 里带这些 error_code 时，整轮 SSE 直接停（不再推 token/done）
 _FATAL_AUTH = frozenset({"AUTH_REQUIRED", "AUTH_EXPIRED"})
 _FATAL_UPSTREAM = frozenset({"UPSTREAM_UNAVAILABLE"})
 
 
 class _StopStream(Exception):
+    """适配器内部：遇到致命工具错误时跳出事件循环，改推一条 error。"""
+
     def __init__(self, message: str, error_code: str | None = None):
         self.message = message
         self.error_code = error_code
@@ -35,10 +54,15 @@ class _StopStream(Exception):
 
 
 def _tool_label(name: str) -> str:
+    """未知工具名则原样返回，避免前端空白。"""
     return _TOOL_LABELS.get(name, name)
 
 
 def _is_main_agent_chunk(metadata: dict, main_nodes: set[str] | None) -> bool:
+    """只放行主 Agent 的模型吐字；子图/子 Agent 的碎字丢掉。
+
+    LangGraph 子图的 checkpoint_ns 常带 "|"；带了就视为非主图输出。
+    """
     ns = metadata.get("langgraph_checkpoint_ns") or ""
     node = metadata.get("langgraph_node") or ""
     if "|" in ns:
@@ -49,6 +73,7 @@ def _is_main_agent_chunk(metadata: dict, main_nodes: set[str] | None) -> bool:
 
 
 def _preview_text(raw: Any, *, ok: bool = True) -> str:
+    """工具结果压成短 preview，给前端步骤「完成：…」用（≤120 字）。"""
     if raw is None:
         text = ""
     elif isinstance(raw, str):
@@ -69,6 +94,7 @@ def _preview_text(raw: Any, *, ok: bool = True) -> str:
 
 
 def _as_text(content: Any) -> str:
+    """把 message.content（str 或多模态 list）收成纯文本。"""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -87,9 +113,14 @@ def _as_text(content: Any) -> str:
 
 
 def _parse_tool_error(output: Any) -> tuple[bool, str | None, str]:
-    """返回 (ok, error_code, preview_source)."""
+    """识别 MCP/http_base 抛出的 ToolError JSON。
+
+    返回 (ok, error_code, preview_source)：
+    - 普通成功文本 → ok=True
+    - {"error_code": "AUTH_EXPIRED", ...} → ok=False，带上 code
+    """
     text = _as_text(output)
-    # ToolMessage / 适配器有时包一层
+    # ToolMessage / 适配器有时包一层 .content
     if hasattr(output, "content"):
         text = _as_text(getattr(output, "content"))
     try:
@@ -104,6 +135,7 @@ def _parse_tool_error(output: Any) -> tuple[bool, str | None, str]:
 
 
 def _chunk_text(chunk: Any) -> str:
+    """从 on_chat_model_stream 的 chunk 里抽出增量文本。"""
     content = getattr(chunk, "content", None)
     if content is None and isinstance(chunk, dict):
         content = chunk.get("content")
@@ -111,6 +143,10 @@ def _chunk_text(chunk: Any) -> str:
 
 
 def _final_ai_text(output: Any) -> str:
+    """从图结束时的 messages 里倒着找最后一条「无 tool_calls」的 AI 正文。
+
+    用于 stream 模式漏字时的补发，或 buffered 模式的落袋文本。
+    """
     messages = None
     if isinstance(output, dict):
         messages = output.get("messages")
@@ -123,7 +159,7 @@ def _final_ai_text(output: Any) -> str:
         return ""
     for msg in reversed(list(messages)):
         if isinstance(msg, AIMessage) or getattr(msg, "type", None) == "ai":
-            # 跳过带 tool_calls 的中间 AI
+            # 跳过带 tool_calls 的中间 AI（那是「要调工具」不是最终回答）
             tool_calls = getattr(msg, "tool_calls", None)
             if tool_calls:
                 continue
@@ -141,8 +177,17 @@ async def adapt_events(
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict]:
-    """把 astream_events 风格事件映射为前端 SSE dict（不含 data: 前缀）。"""
-    emitted_token = False
+    """把 astream_events 风格事件映射为前端 SSE dict（不含 data: 前缀）。
+
+    token_mode:
+      - stream：主 Agent 边生成边 yield token
+      - buffered：先攒着，结束时一次性 yield
+
+    on_auth_expired:
+      工具返回 AUTH_* 时回调（ai.py 里通常是 loader.invalidate），
+      然后本函数再 yield error 并结束（不发 done）。
+    """
+    emitted_token = False  # 本轮有没有推过正文；没有则最后要补发或报错
     buffered_text = ""
     final_text = ""
 
@@ -157,6 +202,7 @@ async def adapt_events(
                 metadata = event.get("metadata") or {}
                 run_id = str(event.get("run_id") or "")
 
+                # ---- 工具开始：步骤条「开始：查询…」+ 参数预览 ----
                 if kind == "on_tool_start":
                     inp = data.get("input")
                     try:
@@ -178,6 +224,7 @@ async def adapt_events(
                     }
                     continue
 
+                # ---- 工具结束：结果预览；致命错误则停流 ----
                 if kind == "on_tool_end":
                     output = data.get("output")
                     ok, error_code, src = _parse_tool_error(output)
@@ -210,6 +257,7 @@ async def adapt_events(
                         )
                     continue
 
+                # ---- 模型增量吐字：只收主 Agent ----
                 if kind == "on_chat_model_stream":
                     if not _is_main_agent_chunk(metadata, main_nodes):
                         continue
@@ -224,8 +272,9 @@ async def adapt_events(
                         buffered_text += text
                     continue
 
+                # ---- 链/图结束：记下最终 AI 正文，备补发 ----
                 if kind == "on_chain_end":
-                    # 根图结束时常带最终 messages
+                    # 子图结束忽略
                     if "|" in (metadata.get("langgraph_checkpoint_ns") or ""):
                         continue
                     text = _final_ai_text(data.get("output"))
@@ -233,13 +282,14 @@ async def adapt_events(
                         final_text = text
                     continue
 
-        # 正常走完：补发 / 缓冲 / 空回答
+        # 正常走完事件流：按模式补发正文，再 done
         if token_mode == "buffered":
             text = buffered_text or final_text
             if text:
                 emitted_token = True
                 yield {"type": "token", "content": text}
         elif not emitted_token and final_text:
+            # stream 模式可能一帧都没推到，用最终 messages 补一条
             emitted_token = True
             yield {"type": "token", "content": final_text}
 
@@ -253,16 +303,19 @@ async def adapt_events(
         yield {"type": "done", "thread_id": thread_id}
 
     except _StopStream as stop:
+        # 致命错误：只推 error，明确不推 done（前端据此停在失败态）
         payload: dict[str, Any] = {"type": "error", "message": stop.message}
         if stop.error_code:
             payload["error_code"] = stop.error_code
         yield payload
         return
     except asyncio.CancelledError:
+        # 客户端断开等：原样上抛，让 FastAPI/StreamingResponse 处理取消
         raise
 
 
 def _to_lc_messages(messages: list[ChatMessage]) -> list:
+    """前端 ChatMessage → LangChain HumanMessage / AIMessage。"""
     out = []
     for msg in messages:
         if msg.role == "user":
@@ -281,9 +334,16 @@ async def stream_agent_reply(
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict]:
-    """调用 agent.astream_events，再经 adapt_events 映射。"""
+    """给 ai.py 用的入口：跑 Agent 流 → adapt_events → 逐个 yield 前端事件。
+
+    ai.py 侧再：
+        async for event in stream_agent_reply(...):
+            yield f"data: {json.dumps(event)}\\n\\n"
+    """
     inputs = {"messages": _to_lc_messages(messages)}
-    events = agent.astream_events(inputs, version="v2")
+    events = agent.astream_events(inputs, version="v2")  
+
+    # 返回一个异步迭代器，每个元素是一个事件字典，事件字典包含type、name、data、metadata、run_id等字段
     async for item in adapt_events(
         events,
         thread_id=thread_id,

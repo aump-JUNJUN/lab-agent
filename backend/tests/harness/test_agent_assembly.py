@@ -36,8 +36,13 @@ def _student() -> LabContext:
 
 
 @pytest.fixture
-def public_tools():
-    return [_tool("lab_list"), _tool("lab_get_today")]
+def all_tools():
+    """公共 + 私有只读工具（装配白名单全集）。"""
+    return [
+        _tool("lab_list"),
+        _tool("lab_get_today"),
+        _tool("training_list_mine"),
+    ]
 
 
 def test_empty_tools_fail(monkeypatch):
@@ -60,11 +65,23 @@ def test_missing_tool_fail(monkeypatch):
     assert "缺少必要工具" in str(exc.value)
 
 
+def test_missing_private_tool_fail(monkeypatch):
+    async def only_public(_token):
+        return [_tool("lab_list"), _tool("lab_get_today")]
+
+    monkeypatch.setattr(main_agent, "load_mcp_tools", only_public)
+    with pytest.raises(AgentUnavailable) as exc:
+        _run(main_agent.create_main_agent(_student(), "tok"))
+    assert "缺少必要工具" in str(exc.value)
+    assert "training_list_mine" in str(exc.value)
+
+
 def test_extra_tool_fail(monkeypatch):
     async def with_write(_token):
         return [
             _tool("lab_list"),
             _tool("lab_get_today"),
+            _tool("training_list_mine"),
             _tool("reservation_create"),
         ]
 
@@ -92,16 +109,16 @@ def test_empty_token_rejected():
     assert "凭证" in str(exc.value)
 
 
-def test_assemble_student_ok(monkeypatch, public_tools):
+def test_assemble_student_ok(monkeypatch, all_tools):
     async def ok(_token):
-        return public_tools
+        return all_tools
 
     monkeypatch.setattr(main_agent, "load_mcp_tools", ok)
     agent = _run(main_agent.create_main_agent(_student(), "tok"))
     assert agent is not None
     assert hasattr(agent, "ainvoke") or hasattr(agent, "invoke")
 
-    # task 工具描述应包含 lab-analyst，且无 general-purpose
+    # task 工具描述应包含两个子 Agent，且无 general-purpose
     task_desc = ""
     for _, node in getattr(agent, "nodes", {}).items():
         tools = getattr(getattr(node, "bound", None), "tools", None) or getattr(
@@ -117,15 +134,17 @@ def test_assemble_student_ok(monkeypatch, public_tools):
         if task_desc:
             break
 
-    # 部分版本 task 挂在 ToolNode；退化为检查 harness profile 后的子 Agent 配置
     if task_desc:
         assert "lab-analyst" in task_desc
+        assert "training-analyst" in task_desc
         assert "general-purpose" not in task_desc.lower()
 
 
-def test_subagent_tools_only_public(monkeypatch, public_tools):
+def test_subagent_tool_sets_split(monkeypatch, all_tools):
+    """lab-analyst 只挂公共工具；training-analyst 只挂私有工具。"""
+
     async def ok(_token):
-        return public_tools
+        return all_tools
 
     captured = {}
 
@@ -145,12 +164,15 @@ def test_subagent_tools_only_public(monkeypatch, public_tools):
 
     _run(main_agent.create_main_agent(_student(), "tok"))
     assert captured["tools"] == []
-    assert len(captured["subagents"]) == 1
-    sub = captured["subagents"][0]
-    assert sub["name"] == "lab-analyst"
-    assert [t.name for t in sub["tools"]] == ["lab_list", "lab_get_today"]
-    assert "general-purpose" not in sub["name"]
-    assert "lab-analyst" in sub["description"] or sub["name"] == "lab-analyst"
+    by_name = {sub["name"]: sub for sub in captured["subagents"]}
+    assert set(by_name) == {"lab-analyst", "training-analyst"}
+    assert [t.name for t in by_name["lab-analyst"]["tools"]] == [
+        "lab_list",
+        "lab_get_today",
+    ]
+    assert [t.name for t in by_name["training-analyst"]["tools"]] == [
+        "training_list_mine"
+    ]
 
 
 def test_phase_middleware_hooks():

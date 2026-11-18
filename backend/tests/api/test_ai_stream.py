@@ -54,10 +54,24 @@ def _student(db) -> User:
     return user
 
 
-def _login(client: TestClient) -> str:
+def _admin(db) -> User:
+    user = User(
+        username="ai_admin",
+        password=hash_password("123456"),
+        name="AI管理员",
+        role="admin",
+        status=1,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _login(client: TestClient, username: str = "ai_student") -> str:
     res = client.post(
         "/api/auth/login",
-        json={"username": "ai_student", "password": "123456"},
+        json={"username": username, "password": "123456"},
     )
     assert res.status_code == 200
     return res.json()["data"]["token"]
@@ -139,6 +153,24 @@ def test_switch_off_placeholder(db):
     assert len(events) == 1
     assert events[0]["type"] == "error"
     assert "Harness" in events[0]["message"]
+
+
+def test_admin_rejected_with_403_json(db):
+    """admin 在入口被拒：HTTP 200 + BusinessException code=403，不是 SSE。"""
+    settings.LAB_AGENT_ENABLED = False
+    _admin(db)
+    client = TestClient(_build_app(db))
+    token = _login(client, username="ai_admin")
+    res = client.post(
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "我的培训记录"}]},
+    )
+    assert res.status_code == 200
+    assert "text/event-stream" not in res.headers.get("content-type", "")
+    payload = res.json()
+    assert payload["code"] == 403
+    assert "角色" in payload["message"]
 
 
 def test_enabled_agent_unavailable(db, monkeypatch):

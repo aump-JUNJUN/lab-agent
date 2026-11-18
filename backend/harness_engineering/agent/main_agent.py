@@ -1,4 +1,4 @@
-"""create_main_agent：主 Agent + lab-analyst 装配。"""
+"""create_main_agent：主 Agent + lab-analyst / training-analyst 装配。"""
 
 from __future__ import annotations
 
@@ -29,10 +29,17 @@ from .tools.mcp_client import load_mcp_tools
 
 logger = logging.getLogger("lab_agent.agent")
 
-REQUIRED_PUBLIC_TOOLS = frozenset({"lab_list", "lab_get_today"})
+# 公有/私有就是一种分类标签：哪些是公共只读、哪些是私有只读，方便检查「两类是否都齐、有没有杂物」。
+# 公共只读：谁登录都能查的实验室目录/今日开放
+PUBLIC_READ_TOOLS = frozenset({"lab_list", "lab_get_today"})
+# 私有只读：只能查当前 JWT 对应用户自己的培训记录
+PRIVATE_READ_TOOLS = frozenset({"training_list_mine"})
+# 装配白名单：MCP 多出来的工具一律 fail closed
+ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
 
 
 async def create_main_agent(ctx: LabContext, user_token: str):
+
     if ctx.role != "student":
         raise AgentUnavailable("当前角色暂不支持智能助手")
     if not user_token.strip():
@@ -44,11 +51,14 @@ async def create_main_agent(ctx: LabContext, user_token: str):
 
     names = {tool.name for tool in mcp_tools}
 
-    # 检查必要的公共工具是否存在
-    missing = REQUIRED_PUBLIC_TOOLS - names
-    extra = names - REQUIRED_PUBLIC_TOOLS
-    if missing:
-        raise AgentUnavailable(f"缺少必要工具：{sorted(missing)}")
+    # 公共/私有都要齐；多出来的工具一律拒（部署顺序：先 MCP 再 API）
+    missing = PUBLIC_READ_TOOLS - names
+    missing_private = PRIVATE_READ_TOOLS - names
+    extra = names - ALLOWED_READ_TOOLS
+    if missing or missing_private:
+        raise AgentUnavailable(
+            f"缺少必要工具：{sorted(missing | missing_private)}"
+        )
     if extra:
         raise AgentUnavailable(f"出现未授权工具：{sorted(extra)}")
 
@@ -56,6 +66,7 @@ async def create_main_agent(ctx: LabContext, user_token: str):
     if not configs:
         raise AgentUnavailable("子 Agent 配置不可用")
 
+    # YAML 精确匹配工具名；私有工具只会进 training-analyst
     subagents = resolve_subagents(configs, mcp_tools)
 
     system_prompt = MAIN_SYSTEM_PROMPT.format(
@@ -68,11 +79,11 @@ async def create_main_agent(ctx: LabContext, user_token: str):
     try:
         return create_deep_agent(
             model=get_llm(),
-            tools=[],  # 主 Agent 不持有业务工具
+            tools=[],  # 主 Agent 不持有业务工具，只委派
             system_prompt=system_prompt,
             middleware=[
                 LabPhaseMiddleware(),
-                LabGuardMiddleware(ctx, set(REQUIRED_PUBLIC_TOOLS)),
+                LabGuardMiddleware(ctx, set(ALLOWED_READ_TOOLS)),   #当前白名单工具，打进审计日志中
                 ModelCallLimitMiddleware(
                     run_limit=MAX_MODEL_CALLS,
                     exit_behavior="error",

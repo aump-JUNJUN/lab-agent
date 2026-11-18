@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
+from app.common.exceptions import BusinessException
 from app.config import settings
 from app.dependencies.auth import get_current_user_and_token
 from app.models.user import User
@@ -64,6 +65,10 @@ async def chat_stream(
 ):
     """AI 对话入口：LAB_AGENT_ENABLED 时走 Harness Agent，否则占位。"""
     current_user, token = auth
+
+    # 角色门禁放在特性开关之前：admin 即使开关关闭也拿不到占位 SSE
+    if current_user.role != "student":
+        raise BusinessException(message="当前角色暂不支持智能助手", code=403)
 
     if not settings.LAB_AGENT_ENABLED:
         return _placeholder_response()

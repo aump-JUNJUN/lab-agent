@@ -78,16 +78,32 @@ async def api_get(
     *,
     auth: str,
 ) -> Any:
-    """GET 业务 API，解包 {code,message,data}，成功返回 data。"""
+    """GET 业务 FastAPI，解包统一响应，成功只返回 data。
+
+    调用方（lab_tools / training_tools）典型用法：
+        data = await api_get("/api/lab/list", {...}, auth=get_auth_header(ctx))
+
+    设计要点：
+    - auth 必须每次调用传入（来自 MCP Context 的 Authorization），
+      绝不能写进全局 httpx client.headers，否则会串用户。
+    - 业务侧约定 body 为 {code, message, data}；这里只把 data 还给工具。
+    - 失败一律转成 ToolError(JSON 字符串)，方便 stream_adapter 按 error_code 识别
+      （如 AUTH_EXPIRED → 终止 SSE 并 invalidate 缓存）。
+    - 日志只记 path / status / 耗时，不打印 token、不打印响应正文。
+    """
+    # None 的查询参数不传给上游（避免 ?keywords=None 这类脏参数）
     clean = {k: v for k, v in (params or {}).items() if v is not None}
     started = time.perf_counter()
     try:
+        # base_url 在 get_client() 里已配好（LAB_API_BASE_URL，默认 :8000）
+        # Authorization 只挂在这一次请求上
         response = await get_client().get(
             path,
             params=clean,
             headers={"Authorization": auth},
         )
     except (httpx.TimeoutException, httpx.HTTPError) as exc:
+        # 连不上 / 超时 / 传输错误 → 统一当成上游不可用
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         logger.warning(
             "upstream error path=%s elapsed_ms=%s err=%s",
@@ -99,10 +115,13 @@ async def api_get(
 
     elapsed_ms = int((time.perf_counter() - started) * 1000)
 
+    # ---- HTTP 层状态码 ----
     if response.status_code == 401:
+        # JWT 过期或无效：流适配器看到 AUTH_EXPIRED 会停推并清 Agent 缓存
         logger.info("upstream 401 path=%s elapsed_ms=%s", path, elapsed_ms)
         raise ToolError(AUTH_EXPIRED)
     if response.status_code >= 500:
+        # 业务服务挂了或内部错误
         logger.warning(
             "upstream 5xx path=%s status=%s elapsed_ms=%s",
             path,
@@ -111,6 +130,7 @@ async def api_get(
         )
         raise ToolError(UPSTREAM_UNAVAILABLE)
     if response.status_code != 200:
+        # 其它非 200（如 404/403 的 HTTP 形态）→ 笼统业务 HTTP 错误
         logger.warning(
             "upstream http path=%s status=%s elapsed_ms=%s",
             path,
@@ -119,6 +139,7 @@ async def api_get(
         )
         raise ToolError(BUSINESS_ERROR_HTTP)
 
+    # ---- Body：必须是 JSON 对象，且业务 code == 200 ----
     try:
         payload = response.json()
     except ValueError as exc:
@@ -128,6 +149,8 @@ async def api_get(
     if not isinstance(payload, dict):
         raise ToolError(BAD_RESPONSE)
     if payload.get("code") != 200:
+        # HTTP 200 但业务失败（Response.success/fail 那套 code）
+        # message 透传给 Agent，便于如实告诉用户
         raise ToolError(
             json.dumps(
                 {
@@ -144,4 +167,5 @@ async def api_get(
         response.status_code,
         elapsed_ms,
     )
+    # 工具只关心 data（list/total 或单条对象）；外层包装剥掉
     return payload.get("data")

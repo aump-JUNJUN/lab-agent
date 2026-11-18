@@ -112,3 +112,46 @@ def test_invalidate():
     assert _run(loader.get(_ctx(), "t")) == 1
     loader.invalidate(_ctx(), "t")
     assert _run(loader.get(_ctx(), "t")) == 2
+
+
+def test_same_key_concurrent_builds_once():
+    """同 key 并发 get：per-key 锁保证只建一次。"""
+    builds = {"n": 0}
+
+    async def builder(ctx, token):
+        builds["n"] += 1
+        await asyncio.sleep(0.05)
+        return {"user_id": ctx.user_id, "n": builds["n"]}
+
+    loader = AgentLoader(builder, ttl_seconds=100)
+
+    async def run():
+        results = await asyncio.gather(
+            *[loader.get(_ctx(1), "tok-a") for _ in range(10)]
+        )
+        assert builds["n"] == 1
+        assert all(r is results[0] for r in results)
+
+    _run(run())
+
+
+def test_ab_concurrent_isolated():
+    """A/B 并发：两份不同 Agent，不串。"""
+    builds = {"n": 0}
+
+    async def builder(ctx, token):
+        builds["n"] += 1
+        await asyncio.sleep(0.02)
+        return {"user_id": ctx.user_id, "token": token}
+
+    loader = AgentLoader(builder, ttl_seconds=100)
+
+    async def run():
+        a, b = await asyncio.gather(
+            loader.get(_ctx(1), "tok-a"),
+            loader.get(_ctx(2), "tok-b"),
+        )
+        assert a["user_id"] == 1 and b["user_id"] == 2
+        assert builds["n"] == 2
+
+    _run(run())

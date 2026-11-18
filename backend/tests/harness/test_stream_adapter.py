@@ -140,6 +140,68 @@ def test_auth_expired_stops_without_done():
     assert not any(e.get("type") == "token" for e in out)
 
 
+def test_private_tool_chinese_label():
+    events = [
+        {
+            "event": "on_tool_start",
+            "name": "training_list_mine",
+            "run_id": "call-t",
+            "data": {"input": {}},
+            "metadata": {},
+        },
+        {
+            "event": "on_tool_end",
+            "name": "training_list_mine",
+            "run_id": "call-t",
+            "data": {"output": json.dumps({"total": 0, "items": []}, ensure_ascii=False)},
+            "metadata": {},
+        },
+        {
+            "event": "on_chain_end",
+            "name": "lab-main-agent",
+            "run_id": "root",
+            "data": {"output": {"messages": [AIMessage(content="暂无培训记录")]}},
+            "metadata": {"langgraph_checkpoint_ns": ""},
+        },
+    ]
+    out = _run(_collect(_agen(events)))
+    start = next(e for e in out if e["type"] == "tool_start")
+    assert start["label"] == "查询我的培训记录"
+
+
+def test_private_tool_auth_expired_stops():
+    invalidated = {"n": 0}
+    err = json.dumps(
+        {"error_code": "AUTH_EXPIRED", "message": "过期"}, ensure_ascii=False
+    )
+    events = [
+        {
+            "event": "on_tool_end",
+            "name": "training_list_mine",
+            "run_id": "c1",
+            "data": {"output": err},
+            "metadata": {},
+        },
+        {
+            "event": "on_chat_model_stream",
+            "name": "model",
+            "run_id": "m",
+            "data": {"chunk": AIMessage(content="不该出现")},
+            "metadata": {"langgraph_checkpoint_ns": ""},
+        },
+    ]
+    out = _run(
+        _collect(
+            _agen(events),
+            on_auth_expired=lambda: invalidated.__setitem__("n", 1),
+        )
+    )
+    assert invalidated["n"] == 1
+    assert any(e.get("type") == "error" for e in out)
+    assert not any(e.get("type") == "done" for e in out)
+    assert not any(e.get("type") == "token" for e in out)
+
+
 def test_business_error_continues():
     err = json.dumps(
         {"error_code": "BUSINESS_ERROR", "message": "业务失败"}, ensure_ascii=False

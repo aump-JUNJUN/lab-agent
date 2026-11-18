@@ -24,11 +24,15 @@ class LabPhaseState(AgentState):
 
 
 class LabPhaseMiddleware(AgentMiddleware):
+
     """给运行状态打阶段标签，方便后续 SSE 展示「规划中 / 执行中 / 出结果」。
 
     - before_agent → planning
     - after_model 且模型要调工具 → executing
     - after_agent → result
+
+    「用了 LangChain 中间件」≠「return 给大模型」。
+    ==「在固定时机跑你的函数，return 的 dict 默认 merge 进 state」。
     """
 
     state_schema = LabPhaseState
