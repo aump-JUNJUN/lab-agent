@@ -65,8 +65,16 @@ async def main() -> int:
     tools = await _tools({"Authorization": f"Bearer {token}"})
     names = sorted(t.name for t in tools)
     print("TOOLS", names)
-    if names != ["lab_get_today", "lab_list"]:
-        print("FAIL: unexpected tool list")
+    # L0.5 起允许私有工具并存；公共工具必须齐，禁止凭空多出的写工具
+    required_public = {"lab_get_today", "lab_list"}
+    allowed = required_public | {"training_list_mine"}
+    missing = sorted(required_public - set(names))
+    extra = sorted(set(names) - allowed)
+    if missing:
+        print("FAIL: missing public tools", missing)
+        return 1
+    if extra:
+        print("FAIL: unexpected tools", extra)
         return 1
 
     # schema: no user_id
