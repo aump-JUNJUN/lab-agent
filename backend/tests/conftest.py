@@ -179,3 +179,14 @@ def make_request(shared_lab):
         return ReservationCreateRequest(**payload)
 
     return _make
+
+
+@pytest.fixture(autouse=True)
+def _disable_agent_trace(monkeypatch):
+    """默认关 trace，避免全量测试往 backend/data 写文件。"""
+    monkeypatch.setenv("LAB_AGENT_TRACE_ENABLED", "false")
+    from harness_engineering.api_view.trace_recorder import reset_trace_writer
+
+    reset_trace_writer()
+    yield
+    reset_trace_writer()

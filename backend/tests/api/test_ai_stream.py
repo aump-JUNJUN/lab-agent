@@ -152,6 +152,7 @@ def test_switch_off_placeholder(db):
     events = _parse_sse(body)
     assert len(events) == 1
     assert events[0]["type"] == "error"
+    assert events[0]["error_code"] == "AGENT_DISABLED"
     assert "Harness" in events[0]["message"]
 
 
@@ -215,6 +216,7 @@ def test_enabled_agent_unavailable(db, monkeypatch):
     events = _parse_sse(body)
     assert events[0]["type"] == "status"
     assert any(e.get("type") == "error" for e in events)
+    assert any(e.get("error_code") == "AGENT_UNAVAILABLE" for e in events)
     assert not any(e.get("type") == "done" for e in events)
     # 清理，避免污染其它用例
     settings.LAB_AGENT_ENABLED = False
@@ -267,4 +269,276 @@ def test_enabled_success_event_order(db, monkeypatch):
     assert types[1] == "status"
     assert any(e["type"] == "token" for e in events)
     assert types[-1] == "done"
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_enabled_writes_one_trace_line(db, monkeypatch, tmp_path):
+    settings.LAB_AGENT_ENABLED = True
+    monkeypatch.setenv("LAB_AGENT_TRACE_ENABLED", "true")
+    monkeypatch.setenv("LAB_AGENT_TRACE_DIR", str(tmp_path))
+    from harness_engineering.api_view.trace_recorder import reset_trace_writer
+
+    reset_trace_writer()
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+
+    class FakeAgent:
+        async def astream_events(self, inputs, version="v2"):
+            from langchain_core.messages import AIMessage
+
+            yield {
+                "event": "on_chat_model_stream",
+                "name": "model",
+                "run_id": "1",
+                "data": {"chunk": AIMessage(content="实验室A")},
+                "metadata": {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+            }
+
+    class FakeLoader:
+        async def get(self, ctx, token):
+            return FakeAgent()
+
+        def invalidate(self, ctx, token):
+            return None
+
+    import harness_engineering.api_view as api_view
+
+    monkeypatch.setattr(api_view, "get_agent_loader", lambda: FakeLoader())
+
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+    ) as res:
+        body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert events[-1]["type"] == "done"
+    lines = []
+    for path in tmp_path.glob("*.jsonl"):
+        lines.extend(path.read_text(encoding="utf-8").splitlines())
+    assert len(lines) == 1
+    rec = json.loads(lines[0])
+    assert rec["outcome"] == "success"
+    assert rec["thread_id"] == events[-1]["thread_id"]
+    assert rec["input_messages"][0]["content"] == "有哪些实验室"
+    settings.LAB_AGENT_ENABLED = False
+
+
+def _enable_trace(monkeypatch, tmp_path):
+    monkeypatch.setenv("LAB_AGENT_TRACE_ENABLED", "true")
+    monkeypatch.setenv("LAB_AGENT_TRACE_DIR", str(tmp_path))
+    from harness_engineering.api_view.trace_recorder import reset_trace_writer
+
+    reset_trace_writer()
+
+
+def _trace_lines(tmp_path) -> list[str]:
+    lines = []
+    for path in tmp_path.glob("*.jsonl"):
+        lines.extend(path.read_text(encoding="utf-8").splitlines())
+    return lines
+
+
+def _patch_loader(monkeypatch, loader):
+    import harness_engineering.api_view as api_view
+
+    monkeypatch.setattr(api_view, "get_agent_loader", lambda: loader)
+
+
+class _OkAgent:
+    async def astream_events(self, inputs, version="v2"):
+        from langchain_core.messages import AIMessage
+
+        yield {
+            "event": "on_chat_model_stream",
+            "name": "model",
+            "run_id": "1",
+            "data": {"chunk": AIMessage(content="实验室A")},
+            "metadata": {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+        }
+
+
+class _OkLoader:
+    async def get(self, ctx, token):
+        return _OkAgent()
+
+    def invalidate(self, ctx, token):
+        return None
+
+
+def test_no_token_writes_no_trace(db, monkeypatch, tmp_path):
+    _enable_trace(monkeypatch, tmp_path)
+    client = TestClient(_build_app(db))
+    res = client.post(
+        "/api/ai/chat/stream",
+        json={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res.status_code == 401
+    assert _trace_lines(tmp_path) == []
+
+
+def test_admin_writes_no_trace(db, monkeypatch, tmp_path):
+    settings.LAB_AGENT_ENABLED = True
+    _enable_trace(monkeypatch, tmp_path)
+    _admin(db)
+    client = TestClient(_build_app(db))
+    token = _login(client, username="ai_admin")
+    res = client.post(
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res.json()["code"] == 403
+    assert _trace_lines(tmp_path) == []
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_switch_off_writes_no_trace(db, monkeypatch, tmp_path):
+    settings.LAB_AGENT_ENABLED = False
+    _enable_trace(monkeypatch, tmp_path)
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "hi"}]},
+    ) as res:
+        body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert events[0]["error_code"] == "AGENT_DISABLED"
+    assert _trace_lines(tmp_path) == []
+
+
+def test_agent_unavailable_writes_error_trace(db, monkeypatch, tmp_path):
+    settings.LAB_AGENT_ENABLED = True
+    _enable_trace(monkeypatch, tmp_path)
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+
+    from harness_engineering.agent.schema import AgentUnavailable
+
+    class BoomLoader:
+        async def get(self, ctx, token):
+            raise AgentUnavailable("业务工具暂不可用，请稍后重试")
+
+        def invalidate(self, ctx, token):
+            return None
+
+    _patch_loader(monkeypatch, BoomLoader())
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+    ) as res:
+        body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert any(e.get("error_code") == "AGENT_UNAVAILABLE" for e in events)
+    assert not any(e.get("type") == "done" for e in events)
+    lines = _trace_lines(tmp_path)
+    assert len(lines) == 1
+    rec = json.loads(lines[0])
+    assert rec["outcome"] == "error"
+    assert rec["error"]["code"] == "AGENT_UNAVAILABLE"
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_runtime_error_writes_error_trace(db, monkeypatch, tmp_path, caplog):
+    import logging
+
+    settings.LAB_AGENT_ENABLED = True
+    _enable_trace(monkeypatch, tmp_path)
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+
+    class BoomAgent:
+        async def astream_events(self, inputs, version="v2"):
+            raise RuntimeError("boom")
+            yield  # pragma: no cover
+
+    class BoomLoader:
+        async def get(self, ctx, token):
+            return BoomAgent()
+
+        def invalidate(self, ctx, token):
+            return None
+
+    _patch_loader(monkeypatch, BoomLoader())
+    with caplog.at_level(logging.ERROR, logger="lab_agent.api.ai"):
+        with client.stream(
+            "POST",
+            "/api/ai/chat/stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+        ) as res:
+            body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert any(e.get("error_code") == "AGENT_RUNTIME_ERROR" for e in events)
+    assert not any(e.get("type") == "done" for e in events)
+    assert any("ai chat stream failed" in r.message for r in caplog.records)
+    assert any(r.exc_info for r in caplog.records)
+    rec = json.loads(_trace_lines(tmp_path)[0])
+    assert rec["outcome"] == "error"
+    assert rec["error"]["code"] == "AGENT_RUNTIME_ERROR"
+    assert "Traceback" not in rec["error"]["message"]
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_trace_write_failure_sse_still_done(db, monkeypatch, tmp_path, caplog):
+    import logging
+
+    from harness_engineering.api_view.trace_recorder import TraceWriter
+
+    settings.LAB_AGENT_ENABLED = True
+    _enable_trace(monkeypatch, tmp_path)
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    _patch_loader(monkeypatch, _OkLoader())
+
+    async def boom(self, record):
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(TraceWriter, "write", boom)
+    with caplog.at_level(logging.WARNING, logger="lab_agent.api_view.trace"):
+        with client.stream(
+            "POST",
+            "/api/ai/chat/stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+        ) as res:
+            body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert events[-1]["type"] == "done"
+    assert any("trace flush failed" in r.message for r in caplog.records)
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_trace_disabled_writes_no_file(db, monkeypatch, tmp_path):
+    settings.LAB_AGENT_ENABLED = True
+    monkeypatch.setenv("LAB_AGENT_TRACE_ENABLED", "false")
+    monkeypatch.setenv("LAB_AGENT_TRACE_DIR", str(tmp_path))
+    from harness_engineering.api_view.trace_recorder import reset_trace_writer
+
+    reset_trace_writer()
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    _patch_loader(monkeypatch, _OkLoader())
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+    ) as res:
+        body = "".join(res.iter_text())
+    assert _parse_sse(body)[-1]["type"] == "done"
+    assert _trace_lines(tmp_path) == []
+    assert not any(tmp_path.iterdir())
     settings.LAB_AGENT_ENABLED = False

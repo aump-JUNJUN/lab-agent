@@ -244,6 +244,253 @@ def test_zero_stream_token_backfill_from_final():
     assert out[-1]["type"] == "done"
 
 
+def test_trace_success_and_subgraph_ignored():
+    from app.schemas.ai import ChatMessage
+    from harness_engineering.agent.schema import LabContext
+    from harness_engineering.api_view.trace_recorder import TurnTrace
+
+    trace = TurnTrace(
+        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        messages=[ChatMessage(role="user", content="有哪些实验室")],
+        request_id="r",
+        thread_id="tid-1",
+        model="m",
+        writer=None,
+    )
+    events = [
+        {
+            "event": "on_tool_start",
+            "name": "lab_list",
+            "run_id": "c1",
+            "data": {"input": {"page": 1}},
+            "metadata": {},
+        },
+        {
+            "event": "on_tool_end",
+            "name": "lab_list",
+            "run_id": "c1",
+            "data": {"output": json.dumps({"total": 1})},
+            "metadata": {},
+        },
+        {
+            "event": "on_chat_model_stream",
+            "name": "model",
+            "run_id": "sub",
+            "data": {"chunk": AIMessage(content="子图不该记")},
+            "metadata": {"langgraph_checkpoint_ns": "tools:1|model"},
+        },
+        {
+            "event": "on_chat_model_stream",
+            "name": "model",
+            "run_id": "main",
+            "data": {"chunk": AIMessage(content="实验室A")},
+            "metadata": {"langgraph_checkpoint_ns": ""},
+        },
+    ]
+    out = _run(_collect(_agen(events), trace=trace))
+    assert out[-1]["type"] == "done"
+    rec = trace.record()
+    assert rec["outcome"] == "success"
+    assert rec["token_emitted"] is True
+    assert rec["tool_calls"][0]["name"] == "lab_list"
+    assert rec["tool_calls"][0]["status"] == "done"
+    dumped = json.dumps(rec, ensure_ascii=False)
+    assert "子图不该记" not in dumped
+
+
+def test_trace_auth_expired():
+    from app.schemas.ai import ChatMessage
+    from harness_engineering.agent.schema import LabContext
+    from harness_engineering.api_view.trace_recorder import TurnTrace
+
+    trace = TurnTrace(
+        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        messages=[ChatMessage(role="user", content="hi")],
+        request_id="r",
+        thread_id="tid-1",
+        model="m",
+    )
+    err = json.dumps(
+        {"error_code": "AUTH_EXPIRED", "message": "过期"}, ensure_ascii=False
+    )
+    events = [
+        {
+            "event": "on_tool_end",
+            "name": "lab_list",
+            "run_id": "c1",
+            "data": {"output": err},
+            "metadata": {},
+        }
+    ]
+    invalidated = {"n": 0}
+    out = _run(
+        _collect(
+            _agen(events),
+            trace=trace,
+            on_auth_expired=lambda: invalidated.__setitem__("n", 1),
+        )
+    )
+    assert invalidated["n"] == 1
+    assert out[-1]["type"] == "error"
+    assert out[-1]["error_code"] == "AUTH_EXPIRED"
+    assert trace.record()["outcome"] == "error"
+    assert trace.record()["error"]["code"] == "AUTH_EXPIRED"
+
+
+def test_trace_empty_answer():
+    from app.schemas.ai import ChatMessage
+    from harness_engineering.agent.schema import LabContext
+    from harness_engineering.api_view.trace_recorder import TurnTrace
+
+    trace = TurnTrace(
+        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        messages=[ChatMessage(role="user", content="hi")],
+        request_id="r",
+        thread_id="tid-1",
+        model="m",
+    )
+    out = _run(_collect(_agen([]), trace=trace))
+    assert out[-1]["error_code"] == "EMPTY_ANSWER"
+    assert trace.record()["outcome"] == "error"
+
+
+def _trace():
+    from app.schemas.ai import ChatMessage
+    from harness_engineering.agent.schema import LabContext
+    from harness_engineering.api_view.trace_recorder import TurnTrace
+
+    return TurnTrace(
+        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        messages=[ChatMessage(role="user", content="hi")],
+        request_id="r",
+        thread_id="tid-1",
+        model="m",
+        writer=None,
+    )
+
+
+def test_trace_upstream_stops():
+    trace = _trace()
+    err = json.dumps(
+        {"error_code": "UPSTREAM_UNAVAILABLE", "message": "down"},
+        ensure_ascii=False,
+    )
+    events = [
+        {
+            "event": "on_tool_end",
+            "name": "lab_list",
+            "run_id": "c1",
+            "data": {"output": err},
+            "metadata": {},
+        }
+    ]
+    out = _run(_collect(_agen(events), trace=trace))
+    assert out[-1]["type"] == "error"
+    assert out[-1]["error_code"] == "UPSTREAM_UNAVAILABLE"
+    assert not any(e.get("type") == "done" for e in out)
+    assert trace.record()["outcome"] == "error"
+    assert trace.record()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+
+
+def test_trace_business_error_still_success():
+    trace = _trace()
+    err = json.dumps(
+        {"error_code": "BUSINESS_ERROR", "message": "业务失败"},
+        ensure_ascii=False,
+    )
+    events = [
+        {
+            "event": "on_tool_end",
+            "name": "lab_list",
+            "run_id": "c1",
+            "data": {"output": err},
+            "metadata": {},
+        },
+        {
+            "event": "on_chat_model_stream",
+            "name": "model",
+            "run_id": "m",
+            "data": {"chunk": AIMessage(content="查不到")},
+            "metadata": {"langgraph_checkpoint_ns": ""},
+        },
+    ]
+    out = _run(_collect(_agen(events), trace=trace))
+    assert out[-1]["type"] == "done"
+    rec = trace.record()
+    assert rec["outcome"] == "success"
+    assert rec["error"] is None
+    assert rec["tool_calls"][0]["status"] == "error"
+    assert rec["tool_calls"][0]["error_code"] == "BUSINESS_ERROR"
+
+
+def test_trace_cancelled():
+    import pytest
+
+    trace = _trace()
+
+    async def boom():
+        raise asyncio.CancelledError()
+        yield  # pragma: no cover
+
+    async def run():
+        with pytest.raises(asyncio.CancelledError):
+            async for _ in sa.adapt_events(boom(), thread_id="t", trace=trace):
+                pass
+
+    _run(run())
+    assert trace.record()["outcome"] == "cancelled"
+    assert trace.record()["error"]["code"] == "CANCELLED"
+
+
+def test_trace_none_same_as_default():
+    events = [
+        {
+            "event": "on_chat_model_stream",
+            "name": "model",
+            "run_id": "1",
+            "data": {"chunk": AIMessage(content="你好")},
+            "metadata": {"langgraph_checkpoint_ns": ""},
+        }
+    ]
+    plain = _run(_collect(_agen(events)))
+    explicit = _run(_collect(_agen(events), trace=None))
+    assert plain == explicit
+    assert plain[-1] == {"type": "done", "thread_id": "tid-1"}
+
+
+def test_trace_write_failure_does_not_stop_sse():
+    from app.schemas.ai import ChatMessage
+    from harness_engineering.agent.schema import LabContext
+    from harness_engineering.api_view.trace_recorder import TurnTrace
+
+    class BoomWriter:
+        enabled = True
+
+        async def write(self, record):
+            raise RuntimeError("disk")
+
+    trace = TurnTrace(
+        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        messages=[ChatMessage(role="user", content="hi")],
+        request_id="r",
+        thread_id="tid-1",
+        model="m",
+        writer=BoomWriter(),
+    )
+    events = [
+        {
+            "event": "on_chat_model_stream",
+            "name": "model",
+            "run_id": "1",
+            "data": {"chunk": AIMessage(content="你好")},
+            "metadata": {"langgraph_checkpoint_ns": ""},
+        }
+    ]
+    out = _run(_collect(_agen(events), trace=trace))
+    assert out[-1]["type"] == "done"
+    assert trace.record()["outcome"] == "success"
+
+
 def test_cancelled_error_propagates():
     async def boom():
         raise asyncio.CancelledError()

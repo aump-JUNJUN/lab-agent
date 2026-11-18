@@ -21,6 +21,24 @@ logger = logging.getLogger("lab_agent.api.ai")
 router = APIRouter(prefix="/ai", tags=["AI相关的API"])
 
 
+async def _flush_trace_safely(trace, request_id: str) -> None:
+    """trace 写失败/超时只告警，绝不改已经要发出的 SSE。"""
+
+    from harness_engineering.api_view.trace_recorder import TRACE_FLUSH_TIMEOUT
+
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(trace.flush()),
+            timeout=TRACE_FLUSH_TIMEOUT,
+        )
+    except asyncio.CancelledError:
+        logger.warning("trace flush cancelled request=%s", request_id)
+    except TimeoutError:
+        logger.warning("trace flush timeout request=%s", request_id)
+    except Exception:
+        logger.exception("trace flush failed request=%s", request_id)
+
+
 def _sse_line(payload: dict) -> str:
     """拼一条 SSE 帧，以空行结束。给前端发送数据"""
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"   
@@ -43,6 +61,7 @@ def _placeholder_response() -> StreamingResponse:
         yield _sse_line(
             {
                 "type": "error",
+                "error_code": "AGENT_DISABLED",
                 "message": "智能助手正在按 Harness 架构重建中，暂时不可用。请稍后再试。",
             }
         )
@@ -84,32 +103,70 @@ async def chat_stream(
         name=current_user.name,
         role=current_user.role,
     )
+    request_id = uuid4().hex
     thread_id = data.thread_id or uuid4().hex
+
+    from harness_engineering.api_view.trace_recorder import TurnTrace, get_trace_writer
+
+    trace = TurnTrace(
+        ctx=ctx,
+        messages=data.messages,
+        request_id=request_id,
+        thread_id=thread_id,
+        model=settings.LLM_MODEL,
+        writer=get_trace_writer(),
+    )
 
     async def event_gen():
         yield _sse_line({"type": "status", "message": "正在准备…"})
         try:
-            agent = await loader.get(ctx, token) 
+            agent = await loader.get(ctx, token)
             yield _sse_line({"type": "status", "message": "正在思考…"})
             async for event in stream_agent_reply(
                 agent,
                 data.messages,
                 thread_id=thread_id,
                 on_auth_expired=lambda: loader.invalidate(ctx, token),
+                trace=trace,
             ):
                 yield _sse_line(event)
         except AgentUnavailable as exc:
-            yield _sse_line({"type": "error", "message": str(exc)})
+            trace.finish("error", "AGENT_UNAVAILABLE", str(exc))
+            await _flush_trace_safely(trace, request_id)
+            yield _sse_line(
+                {
+                    "type": "error",
+                    "error_code": "AGENT_UNAVAILABLE",
+                    "message": str(exc),
+                }
+            )
         except asyncio.CancelledError:
+            trace.finish("cancelled", "CANCELLED", "客户端断开")
             raise
+
         except Exception:
+            trace.finish("error", "AGENT_RUNTIME_ERROR", "智能助手暂时不可用")
             logger.exception(
-                "ai chat stream failed user=%s thread=%s",
+                "ai chat stream failed user=%s request=%s thread=%s",
                 current_user.id,
+                request_id,
                 thread_id,
             )
+            await _flush_trace_safely(trace, request_id)
             yield _sse_line(
-                {"type": "error", "message": "智能助手暂时不可用，请稍后重试"}
+                {
+                    "type": "error",
+                    "error_code": "AGENT_RUNTIME_ERROR",
+                    "message": "智能助手暂时不可用，请稍后重试",
+                }
+            )
+        finally:
+            await _flush_trace_safely(trace, request_id)
+            logger.info(
+                "ai chat done user=%s request=%s outcome=%s",
+                current_user.id,
+                request_id,
+                trace.record().get("outcome"),
             )
 
     return StreamingResponse(
@@ -121,3 +178,4 @@ async def chat_stream(
             "X-Accel-Buffering": "no",
         },
     )
+

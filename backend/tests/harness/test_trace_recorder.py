@@ -1,0 +1,164 @@
+"""TurnTrace / TraceWriter 单元测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from app.schemas.ai import ChatMessage
+from harness_engineering.agent.schema import LabContext
+from harness_engineering.api_view.trace_recorder import (
+    TurnTrace,
+    TraceWriter,
+    reset_trace_writer,
+    safe_preview,
+)
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _ctx() -> LabContext:
+    return LabContext(user_id=3, username="student1", name="甲", role="student")
+
+
+def _msgs() -> list[ChatMessage]:
+    return [
+        ChatMessage(role="user", content="第一条"),
+        ChatMessage(role="assistant", content="忽略我"),
+        ChatMessage(role="user", content="我有哪些培训记录"),
+    ]
+
+
+def _trace(writer=None, messages=None) -> TurnTrace:
+    return TurnTrace(
+        ctx=_ctx(),
+        messages=messages or _msgs(),
+        request_id="req1",
+        thread_id="thr1",
+        model="mock-model",
+        writer=writer,
+    )
+
+
+def test_success_record_fields():
+    trace = _trace()
+    trace.tool_start("lab_list", "r1", {"page": 1})
+    trace.tool_end("lab_list", "r1", ok=True, error_code=None, result={"total": 1})
+    trace.mark_token()
+    trace.finish("success")
+    rec = trace.record()
+    assert rec["outcome"] == "success"
+    assert rec["error"] is None
+    assert rec["phase_events"] == ["planning", "executing", "result"]
+    assert rec["duration_ms"] >= 0
+    assert rec["token_emitted"] is True
+    assert rec["input_message_count"] == 3
+    assert rec["input_messages"] == [{"role": "user", "content": "我有哪些培训记录"}]
+    assert rec["tool_calls"][0]["status"] == "done"
+    assert rec["tool_calls"][0]["latency_ms"] is not None
+
+
+def test_input_truncated():
+    long = "字" * 600
+    trace = _trace(messages=[ChatMessage(role="user", content=long)])
+    trace.finish("success")
+    content = trace.record()["input_messages"][0]["content"]
+    assert len(content) <= 501
+    assert content.endswith("…")
+
+
+def test_unfinished_tool_aborted_on_error():
+    trace = _trace()
+    trace.tool_start("lab_list", "r1", {})
+    trace.finish("error", "AGENT_UNAVAILABLE", "缺工具")
+    call = trace.record()["tool_calls"][0]
+    assert call["status"] == "aborted"
+    assert trace.record()["error"]["code"] == "AGENT_UNAVAILABLE"
+    assert "Traceback" not in trace.record()["error"]["message"]
+
+
+def test_redact_token_bearer_jwt():
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoxfQ.signaturepart"
+    text = safe_preview(
+        {"page": 1, "token": "secret", "note": f"Bearer abc.{jwt}"},
+        500,
+    )
+    assert "secret" not in text
+    assert "***" in text
+    assert "Bearer ***" in text or "***" in text
+    assert jwt not in text
+
+
+def test_finish_idempotent():
+    trace = _trace()
+    trace.finish("error", "EMPTY_ANSWER", "空")
+    trace.finish("success")
+    assert trace.record()["outcome"] == "error"
+
+
+def test_flush_once(tmp_path):
+    writer = TraceWriter(tmp_path, enabled=True)
+    trace = _trace(writer)
+    trace.finish("success")
+    _run(trace.flush())
+    _run(trace.flush())
+    files = list(tmp_path.glob("*.jsonl"))
+    assert len(files) == 1
+    lines = files[0].read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 1
+
+
+def test_flush_without_finish_is_cancelled(tmp_path):
+    writer = TraceWriter(tmp_path, enabled=True)
+    trace = _trace(writer)
+    _run(trace.flush())
+    rec = json.loads(next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8"))
+    assert rec["outcome"] == "cancelled"
+
+
+def test_writer_disabled_no_dir(tmp_path):
+    target = tmp_path / "nope"
+    writer = TraceWriter(target, enabled=False)
+    _run(writer.write({"a": 1}))
+    assert not target.exists()
+
+
+def test_writer_concurrent(tmp_path):
+    writer = TraceWriter(tmp_path, enabled=True)
+
+    async def run():
+        await asyncio.gather(*[writer.write({"i": i}) for i in range(20)])
+
+    _run(run())
+    lines = next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 20
+    assert all(json.loads(line) for line in lines)
+
+
+def test_writer_oserror_swallowed(tmp_path, monkeypatch):
+    writer = TraceWriter(tmp_path, enabled=True)
+
+    def boom(line):
+        raise OSError("disk")
+
+    monkeypatch.setattr(writer, "_append_line", boom)
+    _run(writer.write({"a": 1}))
+
+
+def test_forbidden_uploads(monkeypatch):
+    from app.config import UPLOAD_DIR
+
+    writer = TraceWriter(UPLOAD_DIR / "traces", enabled=True)
+    assert writer.enabled is False
+
+
+def test_default_dir_not_uploads(monkeypatch):
+    monkeypatch.delenv("LAB_AGENT_TRACE_DIR", raising=False)
+    monkeypatch.setenv("LAB_AGENT_TRACE_ENABLED", "true")
+    reset_trace_writer()
+    writer = TraceWriter.from_env()
+    assert "uploads" not in str(writer._dir).replace("\\", "/").split("/")

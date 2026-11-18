@@ -27,6 +27,7 @@ from typing import Any, Literal
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.schemas.ai import ChatMessage
+from harness_engineering.api_view.trace_recorder import TurnTrace
 
 logger = logging.getLogger("lab_agent.api_view.stream")
 
@@ -169,6 +170,16 @@ def _final_ai_text(output: Any) -> str:
     return ""
 
 
+async def _flush_trace(trace: TurnTrace | None) -> None:
+    """落盘失败不影响后续 SSE。"""
+    if trace is None:
+        return
+    try:
+        await trace.flush()
+    except Exception:
+        logger.warning("trace flush failed in adapter")
+
+
 async def adapt_events(
     events: AsyncIterator[dict],
     *,
@@ -176,6 +187,7 @@ async def adapt_events(
     token_mode: Literal["stream", "buffered"] = "stream",
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
+    trace: TurnTrace | None = None,    
 ) -> AsyncIterator[dict]:
     """把 astream_events 风格事件映射为前端 SSE dict（不含 data: 前缀）。
 
@@ -186,6 +198,19 @@ async def adapt_events(
     on_auth_expired:
       工具返回 AUTH_* 时回调（ai.py 里通常是 loader.invalidate），
       然后本函数再 yield error 并结束（不发 done）。
+
+    就是同一个 TurnTrace 实例：
+        adapt_events 开头通过参数收到它之后，整段函数里的：
+        trace.tool_start
+        trace.tool_end
+        trace.mark_token
+        trace.finish
+        _flush_trace(trace) → trace.flush()
+        都在改、用这一轮对象上的账。没有中途再 TurnTrace(...) 造第二个。
+    
+    tool_start / tool_end / mark_token 时，主要是往同一个实例上写状态（工具名、参数预览、结果、是否吐过字），不是只读一下就丢了。
+    等到 _flush_trace → flush → record()，再把这个实例里已经攒好的字段拼成一行，交给 TraceWriter 追加进文件。
+
     """
     emitted_token = False  # 本轮有没有推过正文；没有则最后要补发或报错
     buffered_text = ""
@@ -205,6 +230,8 @@ async def adapt_events(
                 # ---- 工具开始：步骤条「开始：查询…」+ 参数预览 ----
                 if kind == "on_tool_start":
                     inp = data.get("input")
+                    if trace is not None:
+                        trace.tool_start(name, run_id, inp)
                     try:
                         args_preview = json.dumps(inp, ensure_ascii=False)[:300]
                     except TypeError:
@@ -228,6 +255,14 @@ async def adapt_events(
                 if kind == "on_tool_end":
                     output = data.get("output")
                     ok, error_code, src = _parse_tool_error(output)
+                    if trace is not None:
+                        trace.tool_end(
+                            name,
+                            run_id,
+                            ok=ok,
+                            error_code=error_code,
+                            result=src,
+                        )
                     preview = _preview_text(src, ok=ok)
                     label = _tool_label(name)
                     result: dict[str, Any] = {
@@ -267,6 +302,8 @@ async def adapt_events(
                         continue
                     if token_mode == "stream":
                         emitted_token = True
+                        if trace is not None:
+                            trace.mark_token()
                         yield {"type": "token", "content": text}
                     else:
                         buffered_text += text
@@ -287,30 +324,48 @@ async def adapt_events(
             text = buffered_text or final_text
             if text:
                 emitted_token = True
+                if trace is not None:
+                    trace.mark_token()
                 yield {"type": "token", "content": text}
+
         elif not emitted_token and final_text:
             # stream 模式可能一帧都没推到，用最终 messages 补一条
             emitted_token = True
+            if trace is not None:
+                trace.mark_token()
             yield {"type": "token", "content": final_text}
 
         if not emitted_token:
+            if trace is not None:
+                trace.finish("error", "EMPTY_ANSWER", "未能生成回答，请换个问法。")
+            await _flush_trace(trace)  # 触发落盘的相关内容
             yield {
                 "type": "error",
+                "error_code": "EMPTY_ANSWER",
                 "message": "未能生成回答，请换个问法。",
             }
             return
 
+        if trace is not None:
+            trace.finish("success")
+        await _flush_trace(trace)
         yield {"type": "done", "thread_id": thread_id}
 
+
     except _StopStream as stop:
-        # 致命错误：只推 error，明确不推 done（前端据此停在失败态）
+        # 致命错误：先落 trace，再只推 error（不推 done）
+        if trace is not None:
+            trace.finish("error", stop.error_code, stop.message)
+        await _flush_trace(trace)
         payload: dict[str, Any] = {"type": "error", "message": stop.message}
         if stop.error_code:
             payload["error_code"] = stop.error_code
         yield payload
         return
+        
     except asyncio.CancelledError:
-        # 客户端断开等：原样上抛，让 FastAPI/StreamingResponse 处理取消
+        if trace is not None:
+            trace.finish("cancelled", "CANCELLED", "客户端断开")
         raise
 
 
@@ -333,6 +388,7 @@ async def stream_agent_reply(
     token_mode: Literal["stream", "buffered"] = "stream",
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
+    trace: TurnTrace | None = None,
 ) -> AsyncIterator[dict]:
     """给 ai.py 用的入口：跑 Agent 流 → adapt_events → 逐个 yield 前端事件。
 
@@ -350,5 +406,6 @@ async def stream_agent_reply(
         token_mode=token_mode,
         main_nodes=main_nodes,
         on_auth_expired=on_auth_expired,
+        trace=trace,
     ):
         yield item

@@ -11,6 +11,7 @@ backend/.env
 backend/uploads/*
 !backend/uploads/.gitkeep
 backend/data/chroma/
+backend/data/agent/
 
 # 日志
 *.log
