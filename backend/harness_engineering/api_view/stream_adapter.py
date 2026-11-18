@@ -1,12 +1,12 @@
-"""LangChain astream_events → 前端 SSE 事件 dict。
+"""图流 astream(messages+values) → 前端 SSE 事件 dict。
 
 在整条链上的位置（翻译官）：
 
-  Agent.astream_events（框架内部事件）
+  Agent.astream(stream_mode=["messages", "values"], subgraphs=True)
         ↓
-  adapt_events / stream_agent_reply   ← 本文件
+  stream_agent_reply → adapt_graph_stream   ← 本文件
         ↓
-  {type: token|tool_start|done|error|...}  （不含 data: 前缀）
+  {type: token|tool_start|phase|todo_update|done|error|...}  （不含 data: 前缀）
         ↓
   ai.py 再包成 SSE：data: {...}\\n\\n 推给前端
 
@@ -190,187 +190,6 @@ async def _flush_trace(trace: TurnTrace | None) -> None:
         logger.warning("trace flush failed in adapter")
 
 
-async def adapt_events(
-    events: AsyncIterator[dict],
-    *,
-    thread_id: str,
-    token_mode: Literal["stream", "buffered"] = "stream",
-    main_nodes: set[str] | None = None,
-    on_auth_expired: Callable[[], None] | None = None,
-    trace: TurnTrace | None = None,    
-) -> AsyncIterator[dict]:
-    """把 astream_events 风格事件映射为前端 SSE dict（不含 data: 前缀）。
-
-    token_mode:
-      - stream：主 Agent 边生成边 yield token
-      - buffered：先攒着，结束时一次性 yield
-
-    on_auth_expired:
-      工具返回 AUTH_* 时回调（ai.py 里通常是 loader.invalidate），
-      然后本函数再 yield error 并结束（不发 done）。
-
-    就是同一个 TurnTrace 实例：
-        adapt_events 开头通过参数收到它之后，整段函数里的：
-        trace.tool_start
-        trace.tool_end
-        trace.mark_token
-        trace.finish
-        _flush_trace(trace) → trace.flush()
-        都在改、用这一轮对象上的账。没有中途再 TurnTrace(...) 造第二个。
-    
-    tool_start / tool_end / mark_token 时，主要是往同一个实例上写状态（工具名、参数预览、结果、是否吐过字），不是只读一下就丢了。
-    等到 _flush_trace → flush → record()，再把这个实例里已经攒好的字段拼成一行，交给 TraceWriter 追加进文件。
-
-    """
-    emitted_token = False  # 本轮有没有推过正文；没有则最后要补发或报错
-    buffered_text = ""
-    final_text = ""
-
-    try:
-        async with aclosing(events) as stream:
-            async for event in stream:
-                if not isinstance(event, dict):
-                    continue
-                kind = event.get("event") or ""
-                name = event.get("name") or ""
-                data = event.get("data") or {}
-                metadata = event.get("metadata") or {}
-                run_id = str(event.get("run_id") or "")
-
-                # ---- 工具开始：步骤条「开始：查询…」+ 参数预览 ----
-                if kind == "on_tool_start":
-                    inp = data.get("input")
-                    if trace is not None:
-                        trace.tool_start(name, run_id, inp)
-                    try:
-                        args_preview = json.dumps(inp, ensure_ascii=False)[:300]
-                    except TypeError:
-                        args_preview = str(inp)[:300]
-                    label = _tool_label(name)
-                    yield {
-                        "type": "tool_start",
-                        "name": name,
-                        "label": label,
-                        "tool_call_id": run_id,
-                    }
-                    yield {
-                        "type": "tool_args",
-                        "name": name,
-                        "tool_call_id": run_id,
-                        "args_preview": args_preview,
-                    }
-                    continue
-
-                # ---- 工具结束：结果预览；致命错误则停流 ----
-                # on_tool_end 这段抠出来的码，主要就是工具调到 http_base.api_get 时抛出来的那几类。
-                if kind == "on_tool_end":
-                    output = data.get("output")
-                    ok, error_code, src = _parse_tool_error(output)
-                    if trace is not None:
-                        trace.tool_end(
-                            name,
-                            run_id,
-                            ok=ok,
-                            error_code=error_code,
-                            result=src,
-                        )
-                    preview = _preview_text(src, ok=ok)
-                    label = _tool_label(name)
-                    result: dict[str, Any] = {
-                        "type": "tool_result",
-                        "name": name,
-                        "tool_call_id": run_id,
-                        "ok": ok,
-                        "preview": preview,
-                    }
-                    if error_code:
-                        result["error_code"] = error_code
-                    yield result
-                    yield {
-                        "type": "tool_end",
-                        "name": name,
-                        "label": label,
-                        "tool_call_id": run_id,
-                        "preview": preview,
-                    }
-                    if error_code in _FATAL_AUTH:  # 终止级：不再推 token/done
-                        if on_auth_expired:
-                            on_auth_expired()
-                        raise _StopStream(error_code, src)
-                    if error_code in _FATAL_UPSTREAM:
-                        raise _StopStream(error_code, src)
-                    continue
-
-                # ---- 模型增量吐字：只收主 Agent ----
-                if kind == "on_chat_model_stream":
-                    if not _is_main_agent_chunk(metadata, main_nodes):
-                        continue
-                    chunk = data.get("chunk")
-                    text = _chunk_text(chunk)
-                    if not text:
-                        continue
-                    if token_mode == "stream":
-                        emitted_token = True
-                        if trace is not None:
-                            trace.mark_token()
-                        yield {"type": "token", "content": text}
-                    else:
-                        buffered_text += text
-                    continue
-
-                # ---- 链/图结束：记下最终 AI 正文，备补发 ----
-                if kind == "on_chain_end":
-                    # 子图结束忽略
-                    if "|" in (metadata.get("langgraph_checkpoint_ns") or ""):
-                        continue
-                    text = _final_ai_text(data.get("output"))
-                    if text:
-                        final_text = text
-                    continue
-
-        # 正常走完事件流：按模式补发正文，再 done
-        if token_mode == "buffered":
-            text = buffered_text or final_text
-            if text:
-                emitted_token = True
-                if trace is not None:
-                    trace.mark_token()
-                yield {"type": "token", "content": text}
-
-        elif not emitted_token and final_text:
-            # stream 模式可能一帧都没推到，用最终 messages 补一条
-            emitted_token = True
-            if trace is not None:
-                trace.mark_token()
-            yield {"type": "token", "content": final_text}
-
-        if not emitted_token:
-            if trace is not None:
-                trace.finish("error", "EMPTY_ANSWER", "EMPTY_ANSWER")
-            await _flush_trace(trace)  # 触发落盘的相关内容
-            yield {"type": "error", "error_code": "EMPTY_ANSWER"}
-            return
-
-        if trace is not None:
-            trace.finish("success")
-        await _flush_trace(trace)
-        yield {"type": "done", "thread_id": thread_id}
-
-
-    except _StopStream as stop:
-        # 致命错误：先落 trace，再只推 error（不推 done）
-        if trace is not None:
-            trace.finish("error", stop.error_code, stop.detail)
-        await _flush_trace(trace)
-        yield {"type": "error", "error_code": stop.error_code}
-        return
-
-    except asyncio.CancelledError:
-        if trace is not None:
-            trace.finish("cancelled", "CANCELLED", "客户端断开")
-        raise
-
-
 def _split_message_chunk(chunk: Any) -> tuple[Any, dict]:
     """messages 模式的 chunk 一般是 (message, metadata)。"""
     if isinstance(chunk, tuple) and len(chunk) == 2:
@@ -393,11 +212,12 @@ def _tool_calls_of(message: Any) -> list[dict]:
             found.append({"id": call_id, "name": name, "args": piece.get("args") or {}})
     return found
 
-
+# _is_tool_message 为真时，这条是工具返回。结果预览从这里取，所以会吐出 完成：查询今日开放 和后面的 输出结果。
 def _is_tool_message(message: Any) -> bool:
     return getattr(message, "type", None) == "tool" or message.__class__.__name__ == "ToolMessage"
 
 
+# _is_ai_message 为真时，这条是模型消息。正文从这里取，模型要调用的工具也从这里取，所以会吐出 开始：委派分析、开始：查询实验室。
 def _is_ai_message(message: Any) -> bool:
     return isinstance(message, AIMessage) or getattr(message, "type", None) == "ai"
 
@@ -411,22 +231,40 @@ async def adapt_graph_stream(
     on_auth_expired: Callable[[], None] | None = None,
     trace: TurnTrace | None = None,
 ) -> AsyncIterator[dict]:
-    """把 astream(messages+values) 映射成现有 SSE dict。
+    """把 astream(messages+values) 映射成前端 SSE dict（不含 data: 前缀）。
 
-    子图的 phase/todos 丢掉。子图里的工具步骤仍推给前端。
-    子图模型正文不作为用户 token。
+    入参 stream 的每一项先拆成 (namespace, mode, chunk)：
+      - values：整份 state。主图用来推 phase / todo_update，并记住最终正文备补发。
+      - messages：一条模型消息或工具消息。正文变 token；工具调用变 tool_start / tool_end。
+
+    子图（namespace 非空）：
+      - 丢掉 phase / todos，避免子 Agent 把主阶段打乱。
+      - 丢掉模型正文，不当成用户看到的回答。
+      - 工具步骤仍推。「查询实验室」来自子图里的 lab_list，不是主图。
+
+    token_mode:
+      - stream：主 Agent 边生成边 yield token
+      - buffered：先攒着，结束时一次性 yield
+
+    on_auth_expired:
+      工具返回 AUTH_* 时回调（ai.py 里通常是 loader.invalidate），
+      然后本函数再 yield error 并结束（不发 done）。
+
+    trace 是 ai.py 传来的同一个 TurnTrace。tool_start / tool_end / mark_token / finish
+    都写在这一份上，最后 _flush_trace 落盘。trace 为 None 时跳过记账，SSE 照常推。
     """
     cursor = HarnessCursor()
-    emitted_token = False
+    emitted_token = False  # 本轮有没有推过正文；没有则最后要补发或报 EMPTY_ANSWER
     buffered_text = ""
     final_text = ""
-    seen_tool_starts: set[str] = set()
+    seen_tool_starts: set[str] = set()  # 同一 call_id 的「开始」只发一次
 
     try:
         async with aclosing(stream) as events:
             async for raw in events:
                 namespace, mode, chunk = unpack_stream_item(raw)
 
+                # values：主图状态。变化才推 phase / todo；记下最终正文，流式漏字时补发。
                 if mode == "values":
                     if namespace_is_subgraph(namespace):
                         continue
@@ -444,6 +282,7 @@ async def adapt_graph_stream(
                 message, metadata = _split_message_chunk(chunk)
                 subgraph = namespace_is_subgraph(namespace)
 
+                # 正文只收主图。子图模型字（子助手自己的推理）不进 token。
                 if _is_ai_message(message):
                     if not subgraph and _is_main_agent_chunk(metadata, main_nodes):
                         text = _chunk_text(message)
@@ -455,7 +294,8 @@ async def adapt_graph_stream(
                                 yield {"type": "token", "content": text}
                             else:
                                 buffered_text += text
-                                
+
+                    # 工具调用：task →「委派分析」，lab_list →「查询实验室」。主图和子图都走这里。
                     for call in _tool_calls_of(message):
                         call_id = str(call.get("id") or "")
                         name = str(call.get("name") or "")
@@ -483,6 +323,7 @@ async def adapt_graph_stream(
                             "args_preview": args_preview,
                         }
 
+                # 工具返回：短 preview 进步骤条。AUTH_* / 上游不可用立刻停流，不再推 token 和 done。
                 if _is_tool_message(message):
                     name = str(getattr(message, "name", None) or "tool")
                     call_id = str(getattr(message, "tool_call_id", None) or "")
@@ -522,6 +363,7 @@ async def adapt_graph_stream(
                     if error_code in _FATAL_UPSTREAM:
                         raise _StopStream(error_code, src)
 
+        # 正常走完：buffered 一次性吐正文；stream 若一帧都没推到，用 values 里记下的最终正文补一条。
         if token_mode == "buffered":
             text = buffered_text or final_text
             if text:
@@ -535,6 +377,7 @@ async def adapt_graph_stream(
                 trace.mark_token()
             yield {"type": "token", "content": final_text}
 
+        # 仍然没有任何正文：整轮算没答上，只推 EMPTY_ANSWER，不推 done。
         if not emitted_token:
             if trace is not None:
                 trace.finish("error", "EMPTY_ANSWER", "EMPTY_ANSWER")
@@ -548,6 +391,7 @@ async def adapt_graph_stream(
         yield {"type": "done", "thread_id": thread_id}
 
     except _StopStream as stop:
+        # 致命工具错误：先落 trace，再只推 error（不推 done）
         if trace is not None:
             trace.finish("error", stop.error_code, stop.detail)
         await _flush_trace(trace)
@@ -555,6 +399,7 @@ async def adapt_graph_stream(
         return
 
     except asyncio.CancelledError:
+        # 客户端断开。记取消后把异常继续抛出，让上层结束响应。
         if trace is not None:
             trace.finish("cancelled", "CANCELLED", "客户端断开")
         raise
@@ -586,8 +431,6 @@ async def stream_agent_reply(
     ai.py 侧再：
         async for event in stream_agent_reply(...):
             yield f"data: {json.dumps(event)}\\n\\n"
-
-    adapt_events 仍留给 astream_events 单测，线上不再走它。
     """
     inputs = {"messages": _to_lc_messages(messages)}
     graph_stream = agent.astream(

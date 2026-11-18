@@ -108,3 +108,5 @@ async def create_main_agent(ctx: LabContext, user_token: str):
     except Exception as exc:
         logger.exception("create_main_agent failed")
         raise AgentUnavailable("AGENT_NOT_READY", "助手初始化失败") from exc
+
+

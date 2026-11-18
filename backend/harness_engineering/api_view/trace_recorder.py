@@ -1,6 +1,6 @@
 """一轮对话的 JSONL trace：只收集与落盘，不决定 SSE 结果。
 
-调用链（见 app/api/ai.py → stream_adapter.adapt_events）：
+调用链（见 app/api/ai.py → stream_adapter.stream_agent_reply）：
   get_trace_writer()     → 进程内一个 TraceWriter（往哪写、开没开）
   TurnTrace(...)         → 这一轮的收集器，活在内存里
   tool_start/tool_end/mark_token → 适配器边翻译事件边往收集器上记
@@ -113,10 +113,7 @@ class TurnTrace:
     这一轮进入 Agent 的请求，从开始记到落盘结束。
     ai.py 在学生且开关打开后创建一个。适配器只往上面记事件，不在这里决定推什么 SSE。
 
-    属性和方法的设计内容
-    on_tool_start、on_tool_end、on_chat_model_stream、on_chain_end 这些名字是 LangChain 规定的事件名。
-    astream_events(..., version="v2") 是 LangGraph 图上的方法，因为这个 Agent 本身就是一张图。
-    进而报错也跟着走这些事件。
+    适配器读图流时调用 tool_start / tool_end / mark_token，只往这份收集器上记账。
     """
 
     def __init__(

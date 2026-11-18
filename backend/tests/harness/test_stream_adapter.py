@@ -1,11 +1,11 @@
-"""stream_adapter 单元测试：合成事件，不连 LLM/MCP。"""
+"""stream_adapter 单元测试：合成图流，不连 LLM/MCP。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 from harness_engineering.api_view import stream_adapter as sa
 
@@ -14,9 +14,9 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-async def _collect(events, **kwargs):
+async def _collect(items, **kwargs):
     out = []
-    async for item in sa.adapt_events(events, thread_id="tid-1", **kwargs):
+    async for item in sa.adapt_graph_stream(_agen(items), thread_id="tid-1", **kwargs):
         out.append(item)
     return out
 
@@ -26,79 +26,62 @@ async def _agen(items):
         yield item
 
 
+def _msg(message, metadata=None, namespace=()):
+    return (namespace, "messages", (message, metadata or {}))
+
+
+def _vals(payload, namespace=()):
+    return (namespace, "values", payload)
+
+
+def _tool_call(name, call_id, args=None):
+    return AIMessage(
+        content="",
+        tool_calls=[{"id": call_id, "name": name, "args": args or {}}],
+    )
+
+
+def _tool_result(name, call_id, content):
+    return ToolMessage(content=content, name=name, tool_call_id=call_id)
+
+
 def test_main_token_stream_and_done():
-    events = [
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "1",
-            "data": {"chunk": AIMessage(content="你好")},
-            "metadata": {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
-        },
-        {
-            "event": "on_chain_end",
-            "name": "lab-main-agent",
-            "run_id": "root",
-            "data": {"output": {"messages": [AIMessage(content="你好")]}},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(
+            AIMessage(content="你好"),
+            {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+        ),
     ]
-    out = _run(_collect(_agen(events), token_mode="stream"))
+    out = _run(_collect(items, token_mode="stream"))
     assert out[0] == {"type": "token", "content": "你好"}
     assert out[-1] == {"type": "done", "thread_id": "tid-1"}
 
 
 def test_subgraph_token_dropped():
-    events = [
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "1",
-            "data": {"chunk": AIMessage(content="子图正文")},
-            "metadata": {
+    items = [
+        _msg(
+            AIMessage(content="子图正文"),
+            {
                 "langgraph_checkpoint_ns": "tools:abc|model_request:1",
                 "langgraph_node": "model",
             },
-        },
-        {
-            "event": "on_chain_end",
-            "name": "lab-main-agent",
-            "run_id": "root",
-            "data": {"output": {"messages": [AIMessage(content="主结论")]}},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+            namespace=("lab-analyst",),
+        ),
+        _vals({"messages": [AIMessage(content="主结论")]}),
     ]
-    out = _run(_collect(_agen(events), token_mode="stream"))
+    out = _run(_collect(items, token_mode="stream"))
     texts = [e.get("content") for e in out if e.get("type") == "token"]
     assert texts == ["主结论"]
     assert "子图正文" not in texts
 
 
 def test_tool_events_and_chinese_label():
-    events = [
-        {
-            "event": "on_tool_start",
-            "name": "lab_get_today",
-            "run_id": "call-1",
-            "data": {"input": {}},
-            "metadata": {},
-        },
-        {
-            "event": "on_tool_end",
-            "name": "lab_get_today",
-            "run_id": "call-1",
-            "data": {"output": json.dumps({"open_count": 2}, ensure_ascii=False)},
-            "metadata": {},
-        },
-        {
-            "event": "on_chain_end",
-            "name": "lab-main-agent",
-            "run_id": "root",
-            "data": {"output": {"messages": [AIMessage(content="今天开了2个")]}},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(_tool_call("lab_get_today", "call-1")),
+        _msg(_tool_result("lab_get_today", "call-1", json.dumps({"open_count": 2}, ensure_ascii=False))),
+        _vals({"messages": [AIMessage(content="今天开了2个")]}),
     ]
-    out = _run(_collect(_agen(events)))
+    out = _run(_collect(items))
     start = next(e for e in out if e["type"] == "tool_start")
     assert start["label"] == "查询今日开放"
     end = next(e for e in out if e["type"] == "tool_end")
@@ -111,25 +94,13 @@ def test_auth_expired_stops_without_done():
     err = json.dumps(
         {"error_code": "AUTH_EXPIRED", "message": "过期"}, ensure_ascii=False
     )
-    events = [
-        {
-            "event": "on_tool_end",
-            "name": "lab_list",
-            "run_id": "c1",
-            "data": {"output": err},
-            "metadata": {},
-        },
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "m",
-            "data": {"chunk": AIMessage(content="不该出现")},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(_tool_result("lab_list", "c1", err)),
+        _msg(AIMessage(content="不该出现"), {"langgraph_checkpoint_ns": ""}),
     ]
     out = _run(
         _collect(
-            _agen(events),
+            items,
             on_auth_expired=lambda: invalidated.__setitem__("n", 1),
         )
     )
@@ -142,30 +113,18 @@ def test_auth_expired_stops_without_done():
 
 
 def test_private_tool_chinese_label():
-    events = [
-        {
-            "event": "on_tool_start",
-            "name": "training_list_mine",
-            "run_id": "call-t",
-            "data": {"input": {}},
-            "metadata": {},
-        },
-        {
-            "event": "on_tool_end",
-            "name": "training_list_mine",
-            "run_id": "call-t",
-            "data": {"output": json.dumps({"total": 0, "items": []}, ensure_ascii=False)},
-            "metadata": {},
-        },
-        {
-            "event": "on_chain_end",
-            "name": "lab-main-agent",
-            "run_id": "root",
-            "data": {"output": {"messages": [AIMessage(content="暂无培训记录")]}},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(_tool_call("training_list_mine", "call-t")),
+        _msg(
+            _tool_result(
+                "training_list_mine",
+                "call-t",
+                json.dumps({"total": 0, "items": []}, ensure_ascii=False),
+            )
+        ),
+        _vals({"messages": [AIMessage(content="暂无培训记录")]}),
     ]
-    out = _run(_collect(_agen(events)))
+    out = _run(_collect(items))
     start = next(e for e in out if e["type"] == "tool_start")
     assert start["label"] == "查询我的培训记录"
 
@@ -175,25 +134,13 @@ def test_private_tool_auth_expired_stops():
     err = json.dumps(
         {"error_code": "AUTH_EXPIRED", "message": "过期"}, ensure_ascii=False
     )
-    events = [
-        {
-            "event": "on_tool_end",
-            "name": "training_list_mine",
-            "run_id": "c1",
-            "data": {"output": err},
-            "metadata": {},
-        },
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "m",
-            "data": {"chunk": AIMessage(content="不该出现")},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(_tool_result("training_list_mine", "c1", err)),
+        _msg(AIMessage(content="不该出现"), {"langgraph_checkpoint_ns": ""}),
     ]
     out = _run(
         _collect(
-            _agen(events),
+            items,
             on_auth_expired=lambda: invalidated.__setitem__("n", 1),
         )
     )
@@ -207,23 +154,11 @@ def test_business_error_continues():
     err = json.dumps(
         {"error_code": "BUSINESS_ERROR", "message": "业务失败"}, ensure_ascii=False
     )
-    events = [
-        {
-            "event": "on_tool_end",
-            "name": "lab_list",
-            "run_id": "c1",
-            "data": {"output": err},
-            "metadata": {},
-        },
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "m",
-            "data": {"chunk": AIMessage(content="查不到")},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(_tool_result("lab_list", "c1", err)),
+        _msg(AIMessage(content="查不到"), {"langgraph_checkpoint_ns": ""}),
     ]
-    out = _run(_collect(_agen(events)))
+    out = _run(_collect(items))
     result = next(e for e in out if e["type"] == "tool_result")
     assert result["ok"] is False
     assert any(e.get("type") == "token" for e in out)
@@ -231,16 +166,10 @@ def test_business_error_continues():
 
 
 def test_zero_stream_token_backfill_from_final():
-    events = [
-        {
-            "event": "on_chain_end",
-            "name": "lab-main-agent",
-            "run_id": "root",
-            "data": {"output": {"messages": [AIMessage(content="补发正文")]}},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _vals({"messages": [AIMessage(content="补发正文")]}),
     ]
-    out = _run(_collect(_agen(events), token_mode="stream"))
+    out = _run(_collect(items, token_mode="stream"))
     assert {"type": "token", "content": "补发正文"} in out
     assert out[-1]["type"] == "done"
 
@@ -258,37 +187,17 @@ def test_trace_success_and_subgraph_ignored():
         model="m",
         writer=None,
     )
-    events = [
-        {
-            "event": "on_tool_start",
-            "name": "lab_list",
-            "run_id": "c1",
-            "data": {"input": {"page": 1}},
-            "metadata": {},
-        },
-        {
-            "event": "on_tool_end",
-            "name": "lab_list",
-            "run_id": "c1",
-            "data": {"output": json.dumps({"total": 1})},
-            "metadata": {},
-        },
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "sub",
-            "data": {"chunk": AIMessage(content="子图不该记")},
-            "metadata": {"langgraph_checkpoint_ns": "tools:1|model"},
-        },
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "main",
-            "data": {"chunk": AIMessage(content="实验室A")},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(_tool_call("lab_list", "c1", {"page": 1})),
+        _msg(_tool_result("lab_list", "c1", json.dumps({"total": 1}))),
+        _msg(
+            AIMessage(content="子图不该记"),
+            {"langgraph_checkpoint_ns": "tools:1|model"},
+            namespace=("lab-analyst",),
+        ),
+        _msg(AIMessage(content="实验室A"), {"langgraph_checkpoint_ns": ""}),
     ]
-    out = _run(_collect(_agen(events), trace=trace))
+    out = _run(_collect(items, trace=trace))
     assert out[-1]["type"] == "done"
     rec = trace.record()
     assert rec["outcome"] == "success"
@@ -314,19 +223,11 @@ def test_trace_auth_expired():
     err = json.dumps(
         {"error_code": "AUTH_EXPIRED", "message": "过期"}, ensure_ascii=False
     )
-    events = [
-        {
-            "event": "on_tool_end",
-            "name": "lab_list",
-            "run_id": "c1",
-            "data": {"output": err},
-            "metadata": {},
-        }
-    ]
+    items = [_msg(_tool_result("lab_list", "c1", err))]
     invalidated = {"n": 0}
     out = _run(
         _collect(
-            _agen(events),
+            items,
             trace=trace,
             on_auth_expired=lambda: invalidated.__setitem__("n", 1),
         )
@@ -350,7 +251,7 @@ def test_trace_empty_answer():
         thread_id="tid-1",
         model="m",
     )
-    out = _run(_collect(_agen([]), trace=trace))
+    out = _run(_collect([], trace=trace))
     assert out[-1]["error_code"] == "EMPTY_ANSWER"
     assert trace.record()["outcome"] == "error"
 
@@ -376,16 +277,8 @@ def test_trace_upstream_stops():
         {"error_code": "UPSTREAM_UNAVAILABLE", "message": "down"},
         ensure_ascii=False,
     )
-    events = [
-        {
-            "event": "on_tool_end",
-            "name": "lab_list",
-            "run_id": "c1",
-            "data": {"output": err},
-            "metadata": {},
-        }
-    ]
-    out = _run(_collect(_agen(events), trace=trace))
+    items = [_msg(_tool_result("lab_list", "c1", err))]
+    out = _run(_collect(items, trace=trace))
     assert out[-1]["type"] == "error"
     assert out[-1]["error_code"] == "UPSTREAM_UNAVAILABLE"
     assert not any(e.get("type") == "done" for e in out)
@@ -399,23 +292,11 @@ def test_trace_business_error_still_success():
         {"error_code": "BUSINESS_ERROR", "message": "业务失败"},
         ensure_ascii=False,
     )
-    events = [
-        {
-            "event": "on_tool_end",
-            "name": "lab_list",
-            "run_id": "c1",
-            "data": {"output": err},
-            "metadata": {},
-        },
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "m",
-            "data": {"chunk": AIMessage(content="查不到")},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        },
+    items = [
+        _msg(_tool_result("lab_list", "c1", err)),
+        _msg(AIMessage(content="查不到"), {"langgraph_checkpoint_ns": ""}),
     ]
-    out = _run(_collect(_agen(events), trace=trace))
+    out = _run(_collect(items, trace=trace))
     assert out[-1]["type"] == "done"
     rec = trace.record()
     assert rec["outcome"] == "success"
@@ -435,7 +316,7 @@ def test_trace_cancelled():
 
     async def run():
         with pytest.raises(asyncio.CancelledError):
-            async for _ in sa.adapt_events(boom(), thread_id="t", trace=trace):
+            async for _ in sa.adapt_graph_stream(boom(), thread_id="t", trace=trace):
                 pass
 
     _run(run())
@@ -444,17 +325,11 @@ def test_trace_cancelled():
 
 
 def test_trace_none_same_as_default():
-    events = [
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "1",
-            "data": {"chunk": AIMessage(content="你好")},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        }
+    items = [
+        _msg(AIMessage(content="你好"), {"langgraph_checkpoint_ns": ""}),
     ]
-    plain = _run(_collect(_agen(events)))
-    explicit = _run(_collect(_agen(events), trace=None))
+    plain = _run(_collect(items))
+    explicit = _run(_collect(items, trace=None))
     assert plain == explicit
     assert plain[-1] == {"type": "done", "thread_id": "tid-1"}
 
@@ -478,16 +353,10 @@ def test_trace_write_failure_does_not_stop_sse():
         model="m",
         writer=BoomWriter(),
     )
-    events = [
-        {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "1",
-            "data": {"chunk": AIMessage(content="你好")},
-            "metadata": {"langgraph_checkpoint_ns": ""},
-        }
+    items = [
+        _msg(AIMessage(content="你好"), {"langgraph_checkpoint_ns": ""}),
     ]
-    out = _run(_collect(_agen(events), trace=trace))
+    out = _run(_collect(items, trace=trace))
     assert out[-1]["type"] == "done"
     assert trace.record()["outcome"] == "success"
 
@@ -499,7 +368,7 @@ def test_cancelled_error_propagates():
 
     async def run():
         with __import__("pytest").raises(asyncio.CancelledError):
-            async for _ in sa.adapt_events(boom(), thread_id="t"):
+            async for _ in sa.adapt_graph_stream(boom(), thread_id="t"):
                 pass
 
     _run(run())
