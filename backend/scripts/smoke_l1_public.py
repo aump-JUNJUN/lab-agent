@@ -59,7 +59,7 @@ FORBIDDEN = {
     "execute",
 }
 
-ALLOWED_SUBAGENTS = {"lab-analyst", "training-analyst"}
+ALLOWED_SUBAGENTS = {"lab-analyst", "personal-analyst"}
 
 
 def _fingerprint(token: str) -> str:

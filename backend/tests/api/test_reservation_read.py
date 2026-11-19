@@ -177,6 +177,34 @@ def test_no_show_status_ignores_voided_and_old(db, frozen_now):
     assert data["remaining"] == 1
 
 
+def test_mine_lists_all_eight_status_texts(db, frozen_now):
+    student = _user(db, "status_student", "student")
+    lab = _lab(db)
+    today = frozen_now.strftime("%Y-%m-%d")
+    for status in range(8):
+        hour = 8 + status
+        _reservation(db, student, lab, today, status, start=f"{hour:02d}:00")
+
+    client = TestClient(_build_app(db))
+    token = _login(client, "status_student")
+    data = client.get(
+        "/api/reservation/mine",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"page": 1, "page_size": 20},
+    ).json()["data"]
+    assert {item["status_text"] for item in data["list"]} == {
+        "待审核",
+        "已通过",
+        "已拒绝",
+        "已取消",
+        "已过期",
+        "使用中",
+        "已完成",
+        "爽约",
+    }
+    assert all(item["next_action"] for item in data["list"])
+
+
 def test_mine_route_is_self_only_and_list_keeps_admin(db, frozen_now):
     admin = _user(db, "list_admin", "admin")
     student = _user(db, "list_student", "student")

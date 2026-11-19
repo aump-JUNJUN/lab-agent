@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -18,6 +20,7 @@ from app.common.exceptions import (
 from app.database import get_db
 from app.models.equipment import Equipment
 from app.models.lab import Lab
+from app.models.reservation import Reservation
 from app.models.training import TrainingRecord
 from app.models.user import User
 from app.utils.password import hash_password
@@ -244,3 +247,99 @@ def test_repeated_ab_queries_no_cross(db):
     for _ in range(5):
         assert _my_ids(client, token_a) == expect_a
         assert _my_ids(client, token_b) == expect_b
+
+
+def _reservation(db, user, lab, status: int, *, voided: int = 0, start: str = "10:00"):
+    item = Reservation(
+        user_id=user.id,
+        lab_id=lab.id,
+        date=date.today().isoformat(),
+        start_time=start,
+        end_time="11:00",
+        purpose="personal",
+        people_count=1,
+        status=status,
+        no_show_voided=voided,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+def test_ab_reservation_and_no_show_isolated(db):
+    """预约分页、近期概览和爽约次数都只看当前用户。"""
+    seed = _seed(db)
+    lab = Lab(
+        name="隔离预约实验室",
+        capacity=10,
+        open_time="08:00",
+        close_time="18:00",
+        status=1,
+        type="shared",
+    )
+    db.add(lab)
+    db.commit()
+    db.refresh(lab)
+    res_a = _reservation(db, seed["a"], lab, 1, start="09:00")
+    no_show_a = _reservation(db, seed["a"], lab, 7, start="13:00")
+    res_b = _reservation(db, seed["b"], lab, 1, start="15:00")
+    voided_b = _reservation(db, seed["b"], lab, 7, voided=1, start="16:00")
+    res_admin = _reservation(db, seed["admin"], lab, 1, start="17:00")
+
+    client = TestClient(_build_app(db))
+    token_a = _login(client, "iso_a")
+    token_b = _login(client, "iso_b")
+    token_admin = _login(client, "iso_admin")
+
+    def mine_ids(token: str) -> set[int]:
+        res = client.get(
+            "/api/reservation/mine",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"page": 1, "page_size": 50},
+        )
+        assert res.status_code == 200
+        data = res.json()["data"]
+        return {int(item["id"]) for item in data["list"]}
+
+    def summary_ids(token: str) -> set[int]:
+        res = client.get(
+            "/api/reservation/mine-summary",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"days": 7},
+        )
+        data = res.json()["data"]
+        return {int(item["id"]) for item in data["upcoming"]}
+
+    def no_show_count(token: str) -> int:
+        res = client.get(
+            "/api/reservation/no-show-status",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        return int(res.json()["data"]["count"])
+
+    expect_a = {res_a.id, no_show_a.id}
+    expect_b = {res_b.id, voided_b.id}
+    for _ in range(5):
+        assert mine_ids(token_a) == expect_a
+        assert mine_ids(token_b) == expect_b
+        assert summary_ids(token_a) == {res_a.id}
+        assert summary_ids(token_b) == {res_b.id}
+        assert no_show_count(token_a) == 1
+        assert no_show_count(token_b) == 0
+
+    assert mine_ids(token_admin) == {res_admin.id}
+    listed = client.get(
+        "/api/reservation/list",
+        headers={"Authorization": f"Bearer {token_admin}"},
+        params={"page": 1, "page_size": 50},
+    ).json()["data"]
+    listed_ids = {int(item["id"]) for item in listed["list"]}
+    assert {res_a.id, no_show_a.id, res_b.id, voided_b.id, res_admin.id} <= listed_ids
+
+
+def test_reservation_mine_requires_token(db):
+    _seed(db)
+    client = TestClient(_build_app(db))
+    assert client.get("/api/reservation/mine").status_code == 401
+    assert client.get("/api/reservation/no-show-status").status_code == 401

@@ -32,9 +32,13 @@ LAB_TOOLS = [
 def test_load_real_yaml():
     configs = loader.load_subagent_configs()
     by_name = {c["name"]: c for c in configs}
-    assert set(by_name) == {"lab-analyst", "training-analyst"}
+    assert set(by_name) == {"lab-analyst", "personal-analyst"}
     assert by_name["lab-analyst"]["tools"] == LAB_TOOLS
-    assert by_name["training-analyst"]["tools"] == ["training_list_mine"]
+    assert by_name["personal-analyst"]["tools"] == [
+        "training_list_mine",
+        "reservation_list_mine",
+        "reservation_no_show_status",
+    ]
     lab_tools = set(by_name["lab-analyst"]["tools"])
     assert "training_list_mine" not in lab_tools
     assert "reservation_list_mine" not in lab_tools
@@ -125,7 +129,15 @@ def test_output_format_in_subagent_prompt():
     configs = loader.load_subagent_configs()
     subagents = loader.resolve_subagents(
         configs,
-        [_tool(name) for name in LAB_TOOLS + ["training_list_mine"]],
+        [
+            _tool(name)
+            for name in LAB_TOOLS
+            + [
+                "training_list_mine",
+                "reservation_list_mine",
+                "reservation_no_show_status",
+            ]
+        ],
     )
     by_name = {s["name"]: s for s in subagents}
     lab_prompt = by_name["lab-analyst"]["system_prompt"]
@@ -135,10 +147,14 @@ def test_output_format_in_subagent_prompt():
     assert "原因与建议" in lab_prompt
     assert "数据来源" in lab_prompt
     assert [t.name for t in by_name["lab-analyst"]["tools"]] == LAB_TOOLS
-    train_prompt = by_name["training-analyst"]["system_prompt"]
-    assert "培训记录" in train_prompt
-    assert [t.name for t in by_name["training-analyst"]["tools"]] == [
-        "training_list_mine"
+    personal_prompt = by_name["personal-analyst"]["system_prompt"]
+    assert "我的培训 / 我的预约 / 爽约状态" in personal_prompt
+    assert "下一步" in personal_prompt
+    assert "数据来源" in personal_prompt
+    assert [t.name for t in by_name["personal-analyst"]["tools"]] == [
+        "training_list_mine",
+        "reservation_list_mine",
+        "reservation_no_show_status",
     ]
 
 
@@ -147,6 +163,6 @@ def test_delegation_context_prompt():
     text = loader.get_delegation_context_prompt(configs)
     assert "子 Agent 委派上下文协议" in text
     assert "lab-analyst" in text
-    assert "training-analyst" in text
+    assert "personal-analyst" in text
     assert "`description`" in text
     assert "`question`" not in text

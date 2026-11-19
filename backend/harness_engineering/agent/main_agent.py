@@ -1,4 +1,4 @@
-"""create_main_agent：主 Agent + lab-analyst / training-analyst 装配。"""
+"""create_main_agent：主 Agent + lab-analyst / personal-analyst 装配。"""
 
 from __future__ import annotations
 
@@ -43,26 +43,25 @@ PUBLIC_READ_TOOLS = frozenset(
         "reservation_check_availability",
     }
 )
-# 私有只读：只进 training-analyst
-PRIVATE_READ_TOOLS = frozenset({"training_list_mine"})
-# 本层实际接线：8 个。LabGuardMiddleware 的审计名单也用这一组。
-ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
-# L1.1 已注册、本层不挂到任何子 Agent。L1.3 / L1.4 再接线。
-# 放行它们，是为了 MCP 先重启成 11 个工具时，AI 不会整体报「未授权工具」。
-DEFERRED_READ_TOOLS = frozenset(
+# 私有只读：只进 personal-analyst。身份由 JWT 透传，工具不接收 user_id。
+PRIVATE_READ_TOOLS = frozenset(
     {
+        "training_list_mine",
         "reservation_list_mine",
         "reservation_no_show_status",
-        "search_lab_docs",
     }
 )
+# 本层实际接线：10 个。LabGuardMiddleware 的审计名单也用这一组。
+ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
+# L1.1 已注册、L1.4 才接线。只剩知识库，避免制度说明被模型凭常识回答。
+DEFERRED_READ_TOOLS = frozenset({"search_lab_docs"})
 # MCP 已知全集：11 个。这之外的名字一律 fail closed。
 KNOWN_MCP_TOOLS = ALLOWED_READ_TOOLS | DEFERRED_READ_TOOLS
 
-# 子 Agent 必须精确持有的工具集。YAML 少写、多写、串角色都会在装配时失败。
+# 子 Agent 必须精确持有的工具集。旧的 training-analyst 若还在，会算未授权子 Agent。
 _EXPECTED_SUBAGENT_TOOLS = {
     "lab-analyst": PUBLIC_READ_TOOLS,
-    "training-analyst": PRIVATE_READ_TOOLS,
+    "personal-analyst": PRIVATE_READ_TOOLS,
 }
 
 
@@ -103,7 +102,7 @@ async def create_main_agent(ctx: LabContext, user_token: str):
 
     names = {tool.name for tool in mcp_tools}
 
-    # 已接线的 8 个必须齐。DEFERRED 三个可以出现，但未知工具不能进模型视野。
+    # 已接线的 10 个必须齐。search_lab_docs 可以出现，但未知工具不能进模型视野。
     missing = ALLOWED_READ_TOOLS - names
     extra = names - KNOWN_MCP_TOOLS
     if missing:

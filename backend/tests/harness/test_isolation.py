@@ -11,7 +11,11 @@ from fastmcp.exceptions import ToolError
 from pydantic import TypeAdapter, ValidationError
 
 from harness_engineering.mcp_server.http_base import AUTH_REQUIRED
-from harness_engineering.mcp_server.tools import training_tools
+from harness_engineering.mcp_server.tools import reservation_read_tools, training_tools
+from harness_engineering.mcp_server.tools.reservation_read_tools import (
+    reservation_list_mine,
+    reservation_no_show_status,
+)
 from harness_engineering.mcp_server.tools.training_tools import training_list_mine
 
 
@@ -117,4 +121,112 @@ def test_extra_user_id_rejected_by_schema():
     with pytest.raises(ValidationError):
         TypeAdapter(TrainingListMineArgs).validate_python(
             {"page": 1, "page_size": 10, "user_id": 2}
+        )
+
+
+def _reservation(rid: int, lab_name: str) -> dict:
+    return {
+        "id": rid,
+        "user_id": 999,
+        "user_name": "泄露",
+        "voided_by": 1,
+        "lab_id": 1,
+        "lab_name": lab_name,
+        "date": "2026-11-20",
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "purpose": "personal",
+        "people_count": 1,
+        "status": 1,
+        "status_text": "已通过",
+        "next_action": "到场签到",
+        "reason": None,
+        "items": [],
+    }
+
+
+def _summary(rid: int, lab_name: str) -> dict:
+    return {
+        "total": 1,
+        "by_status": [{"status": 1, "status_text": "已通过", "count": 1}],
+        "upcoming": [_reservation(rid, lab_name)],
+    }
+
+
+def test_ab_reservation_and_no_show_isolated(monkeypatch):
+    """预约和爽约跟培训一样，只跟着 Authorization 走，A/B 不交叉。"""
+
+    async def fake_api_get(path, params=None, *, auth):
+        if path == "/api/reservation/mine-summary":
+            return _summary(101, "甲实验室") if auth == "Bearer tok-a" else _summary(201, "乙实验室")
+        if path == "/api/reservation/mine":
+            rid = 101 if auth == "Bearer tok-a" else 201
+            lab = "甲实验室" if auth == "Bearer tok-a" else "乙实验室"
+            return {"total": 1, "list": [_reservation(rid, lab)]}
+        if path == "/api/reservation/no-show-status":
+            count = 1 if auth == "Bearer tok-a" else 0
+            return {
+                "count": count,
+                "limit": 2,
+                "window_days": 90,
+                "window_start": "2026-08-21",
+                "blocked": False,
+                "remaining": 2 - count,
+            }
+        raise AssertionError(path)
+
+    monkeypatch.setattr(reservation_read_tools, "api_get", fake_api_get)
+
+    async def once(auth: str) -> tuple[set[int], set[int], int, str]:
+        upcoming = json.loads(
+            await reservation_list_mine(_FakeContext(auth), scope="upcoming")
+        )
+        history = json.loads(
+            await reservation_list_mine(_FakeContext(auth), scope="all")
+        )
+        no_show = json.loads(await reservation_no_show_status(_FakeContext(auth)))
+        upcoming_ids = {item["id"] for item in upcoming["items"]}
+        history_ids = {item["id"] for item in history["items"]}
+        blob = json.dumps(
+            {"upcoming": upcoming, "history": history, "no_show": no_show},
+            ensure_ascii=False,
+        )
+        return upcoming_ids, history_ids, int(no_show["count"]), blob
+
+    async def run():
+        results = await asyncio.gather(
+            *[once("Bearer tok-a") for _ in range(5)],
+            *[once("Bearer tok-b") for _ in range(5)],
+        )
+        a_rows, b_rows = results[:5], results[5:]
+        assert all(row[0] == {101} and row[1] == {101} and row[2] == 1 for row in a_rows)
+        assert all(row[0] == {201} and row[1] == {201} and row[2] == 0 for row in b_rows)
+        for a in a_rows:
+            for b in b_rows:
+                assert a[0].isdisjoint(b[0])
+                assert a[1].isdisjoint(b[1])
+                assert "乙实验室" not in a[3]
+                assert "甲实验室" not in b[3]
+                assert "user_id" not in a[3]
+                assert "user_name" not in a[3]
+                assert "voided_by" not in a[3]
+
+    _run(run())
+
+
+def test_reservation_tools_reject_user_id_in_schema():
+    from pydantic import BaseModel, ConfigDict
+
+    class ReservationListArgs(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        scope: str = "upcoming"
+        status: int | None = None
+        page: int = 1
+        page_size: int = 20
+
+    assert "user_id" not in inspect.signature(reservation_list_mine).parameters
+    assert "user_id" not in inspect.signature(reservation_no_show_status).parameters
+    with pytest.raises(ValidationError):
+        TypeAdapter(ReservationListArgs).validate_python(
+            {"scope": "all", "user_id": 2}
         )

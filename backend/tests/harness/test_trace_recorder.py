@@ -83,6 +83,45 @@ def test_unfinished_tool_aborted_on_error():
     assert "Traceback" not in trace.record()["error"]["message"]
 
 
+def test_owner_fields_and_ab_previews_do_not_mix():
+    """顶层 user_id 是评测归属；工具预览只放投影后的本人结果。"""
+    trace_a = _trace()
+    trace_a.tool_end(
+        "reservation_list_mine",
+        "r1",
+        ok=True,
+        error_code=None,
+        result={"items": [{"id": 101, "lab_name": "甲实验室", "status_text": "已通过"}]},
+    )
+    rec_a = trace_a.record()
+    assert rec_a["user_id"] == 3
+    preview_a = rec_a["tool_calls"][0]["result_preview"]
+    assert "甲实验室" in preview_a
+    assert "乙实验室" not in preview_a
+    assert "user_id" not in preview_a
+    assert "user_name" not in preview_a
+
+    other = TurnTrace(
+        ctx=LabContext(
+            user_id=8, username="student2", name="乙", role="student", today="2026-11-19"
+        ),
+        messages=_msgs(),
+        request_id="req-b",
+        thread_id="thr-b",
+        model="mock-model",
+    )
+    other.tool_end(
+        "reservation_list_mine",
+        "r2",
+        ok=True,
+        error_code=None,
+        result={"items": [{"id": 201, "lab_name": "乙实验室"}]},
+    )
+    assert other.record()["user_id"] == 8
+    assert other.record()["request_id"] != rec_a["request_id"]
+    assert "甲实验室" not in other.record()["tool_calls"][0]["result_preview"]
+
+
 def test_redact_token_bearer_jwt():
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoxfQ.signaturepart"
     text = safe_preview(

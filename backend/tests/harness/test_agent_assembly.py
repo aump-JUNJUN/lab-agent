@@ -26,7 +26,7 @@ def _tool(name: str):
     )
 
 
-# 本层接线的 8 个。顺序与 lab_analyst.yaml + training-analyst 的断言一致。
+# 本层接线的 10 个。前 7 个进 lab-analyst，后 3 个进 personal-analyst。
 WIRED = [
     "lab_list",
     "lab_get_today",
@@ -36,9 +36,12 @@ WIRED = [
     "equipment_list",
     "reservation_check_availability",
     "training_list_mine",
+    "reservation_list_mine",
+    "reservation_no_show_status",
 ]
 
-LAB_ANALYST_TOOLS = WIRED[:-1]
+LAB_ANALYST_TOOLS = WIRED[:7]
+PERSONAL_TOOLS = WIRED[7:]
 
 
 def _student(today: str = "2026-11-19") -> LabContext:
@@ -57,7 +60,7 @@ def _tools(names: list[str]):
 
 @pytest.fixture
 def all_tools():
-    """已接线的 8 个只读工具。延迟工具不在这里，装配仍应通过。"""
+    """已接线的 10 个只读工具。知识库仍延后，装配仍应通过。"""
     return _tools(WIRED)
 
 
@@ -148,12 +151,12 @@ def test_assemble_student_ok(monkeypatch, all_tools):
 
     if task_desc:
         assert "lab-analyst" in task_desc
-        assert "training-analyst" in task_desc
+        assert "personal-analyst" in task_desc
         assert "general-purpose" not in task_desc.lower()
 
 
 def test_subagent_tool_sets_split(monkeypatch, all_tools):
-    """lab-analyst 只挂公共工具；training-analyst 只挂私有工具。"""
+    """lab-analyst 只挂公共工具；personal-analyst 只挂 3 个私有工具。"""
 
     async def ok(_token):
         return all_tools
@@ -177,11 +180,9 @@ def test_subagent_tool_sets_split(monkeypatch, all_tools):
     _run(main_agent.create_main_agent(_student(), "tok"))
     assert captured["tools"] == []
     by_name = {sub["name"]: sub for sub in captured["subagents"]}
-    assert set(by_name) == {"lab-analyst", "training-analyst"}
+    assert set(by_name) == {"lab-analyst", "personal-analyst"}
     assert [t.name for t in by_name["lab-analyst"]["tools"]] == LAB_ANALYST_TOOLS
-    assert [t.name for t in by_name["training-analyst"]["tools"]] == [
-        "training_list_mine"
-    ]
+    assert [t.name for t in by_name["personal-analyst"]["tools"]] == PERSONAL_TOOLS
 
 
 def test_phase_middleware_hooks():
@@ -221,17 +222,10 @@ def _fake_llm():
 
 
 def test_deferred_tools_allowed_but_not_wired(monkeypatch):
-    """11 个已知工具可以启动，但私有预约和知识库不挂到任何子 Agent。"""
+    """11 个已知工具可以启动；search_lab_docs 不挂到任何子 Agent。"""
 
     async def ok(_token):
-        return _tools(
-            WIRED
-            + [
-                "reservation_list_mine",
-                "reservation_no_show_status",
-                "search_lab_docs",
-            ]
-        )
+        return _tools(WIRED + ["search_lab_docs"])
 
     captured = {}
     monkeypatch.setattr(main_agent, "load_mcp_tools", ok)
@@ -241,18 +235,20 @@ def test_deferred_tools_allowed_but_not_wired(monkeypatch):
 
     _run(main_agent.create_main_agent(_student(), "tok"))
 
+    assert len(main_agent.ALLOWED_READ_TOOLS) == 10
+    assert main_agent.DEFERRED_READ_TOOLS == {"search_lab_docs"}
+    assert len(main_agent.KNOWN_MCP_TOOLS) == 11
     by_name = {s["name"]: s for s in captured["subagents"]}
+    assert set(by_name) == {"lab-analyst", "personal-analyst"}
     assert [t.name for t in by_name["lab-analyst"]["tools"]] == LAB_ANALYST_TOOLS
-    assert [t.name for t in by_name["training-analyst"]["tools"]] == [
-        "training_list_mine"
-    ]
+    assert [t.name for t in by_name["personal-analyst"]["tools"]] == PERSONAL_TOOLS
     wired_names = {
         tool.name
         for sub in captured["subagents"]
         for tool in sub["tools"]
     }
-    assert "reservation_list_mine" not in wired_names
     assert "search_lab_docs" not in wired_names
+    assert "reservation_list_mine" in wired_names
 
 
 def test_yaml_missing_wired_tool_fail(monkeypatch):
@@ -291,6 +287,47 @@ def test_prompt_contains_server_date(monkeypatch):
     assert "YYYY-MM-DD" in prompt
     assert "HH:MM" in prompt
     assert "lab-analyst" in prompt
-    assert "training-analyst" in prompt
+    assert "personal-analyst" in prompt
+    assert "training-analyst" not in prompt
     assert "reservation_check_availability" in prompt
-    assert "当前暂不支持" in prompt
+    assert "我的预约" in prompt
+    assert "我的预约、爽约次数：如实说当前暂不支持" not in prompt
+    assert "暂不支持" in prompt
+
+
+def test_private_tool_in_lab_analyst_fail(monkeypatch):
+    """私有预约工具串进公共子 Agent 时，精确集合校验必须失败。"""
+    configs = main_agent.load_subagent_configs()
+    lab = next(c for c in configs if c["name"] == "lab-analyst")
+    lab["tools"].append("reservation_list_mine")
+
+    async def wired(_token):
+        return _tools(WIRED)
+
+    monkeypatch.setattr(main_agent, "load_subagent_configs", lambda: configs)
+    monkeypatch.setattr(main_agent, "load_mcp_tools", wired)
+    with pytest.raises(AgentUnavailable) as exc:
+        _run(main_agent.create_main_agent(_student(), "tok"))
+    assert "工具集不一致" in str(exc.value)
+    assert "reservation_list_mine" in str(exc.value)
+
+
+def test_legacy_training_analyst_fail(monkeypatch):
+    configs = main_agent.load_subagent_configs()
+    configs.append(
+        {
+            "name": "training-analyst",
+            "description": "旧配置",
+            "system_prompt": "旧",
+            "tools": ["training_list_mine"],
+        }
+    )
+
+    async def wired(_token):
+        return _tools(WIRED)
+
+    monkeypatch.setattr(main_agent, "load_subagent_configs", lambda: configs)
+    monkeypatch.setattr(main_agent, "load_mcp_tools", wired)
+    with pytest.raises(AgentUnavailable) as exc:
+        _run(main_agent.create_main_agent(_student(), "tok"))
+    assert "未授权子 Agent" in str(exc.value)
