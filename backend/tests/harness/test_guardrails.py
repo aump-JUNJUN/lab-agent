@@ -10,7 +10,13 @@ from langchain_core.tools import StructuredTool
 
 from app.database import Base
 from harness_engineering.agent import main_agent
-from harness_engineering.agent.main_agent import ALLOWED_READ_TOOLS, PUBLIC_READ_TOOLS, PRIVATE_READ_TOOLS
+from harness_engineering.agent.main_agent import (
+    ALLOWED_READ_TOOLS,
+    DEFERRED_READ_TOOLS,
+    KNOWN_MCP_TOOLS,
+    PRIVATE_READ_TOOLS,
+    PUBLIC_READ_TOOLS,
+)
 from harness_engineering.agent.schema import LabContext
 
 
@@ -32,6 +38,7 @@ def _student() -> LabContext:
         username="student1",
         name="同学甲",
         role="student",
+        today="2026-11-19",
     )
 
 
@@ -47,6 +54,9 @@ def test_allowed_tools_are_read_only():
         "shell",
     }
     assert ALLOWED_READ_TOOLS == PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
+    assert len(ALLOWED_READ_TOOLS) == 8
+    assert len(KNOWN_MCP_TOOLS) == 11
+    assert KNOWN_MCP_TOOLS - ALLOWED_READ_TOOLS == DEFERRED_READ_TOOLS
     assert not (ALLOWED_READ_TOOLS & write_like)
 
 
@@ -57,6 +67,11 @@ def test_create_main_agent_checkpointer_none(monkeypatch):
         return [
             _tool("lab_list"),
             _tool("lab_get_today"),
+            _tool("lab_get_detail"),
+            _tool("lab_get_open_status"),
+            _tool("lab_get_weekly_schedule"),
+            _tool("equipment_list"),
+            _tool("reservation_check_availability"),
             _tool("training_list_mine"),
         ]
 

@@ -18,12 +18,28 @@ def _tool(name: str):
     )
 
 
+LAB_TOOLS = [
+    "lab_list",
+    "lab_get_today",
+    "lab_get_detail",
+    "lab_get_open_status",
+    "lab_get_weekly_schedule",
+    "equipment_list",
+    "reservation_check_availability",
+]
+
+
 def test_load_real_yaml():
     configs = loader.load_subagent_configs()
     by_name = {c["name"]: c for c in configs}
     assert set(by_name) == {"lab-analyst", "training-analyst"}
-    assert by_name["lab-analyst"]["tools"] == ["lab_list", "lab_get_today"]
+    assert by_name["lab-analyst"]["tools"] == LAB_TOOLS
     assert by_name["training-analyst"]["tools"] == ["training_list_mine"]
+    lab_tools = set(by_name["lab-analyst"]["tools"])
+    assert "training_list_mine" not in lab_tools
+    assert "reservation_list_mine" not in lab_tools
+    assert "reservation_no_show_status" not in lab_tools
+    assert "search_lab_docs" not in lab_tools
 
 
 def test_missing_required_field(tmp_path, monkeypatch):
@@ -109,22 +125,16 @@ def test_output_format_in_subagent_prompt():
     configs = loader.load_subagent_configs()
     subagents = loader.resolve_subagents(
         configs,
-        [
-            _tool("lab_list"),
-            _tool("lab_get_today"),
-            _tool("training_list_mine"),
-        ],
+        [_tool(name) for name in LAB_TOOLS + ["training_list_mine"]],
     )
     by_name = {s["name"]: s for s in subagents}
     lab_prompt = by_name["lab-analyst"]["system_prompt"]
     assert "输出契约" in lab_prompt
     assert "结论" in lab_prompt
-    assert "实验室列表" in lab_prompt
+    assert "查询结果" in lab_prompt
+    assert "原因与建议" in lab_prompt
     assert "数据来源" in lab_prompt
-    assert [t.name for t in by_name["lab-analyst"]["tools"]] == [
-        "lab_list",
-        "lab_get_today",
-    ]
+    assert [t.name for t in by_name["lab-analyst"]["tools"]] == LAB_TOOLS
     train_prompt = by_name["training-analyst"]["system_prompt"]
     assert "培训记录" in train_prompt
     assert [t.name for t in by_name["training-analyst"]["tools"]] == [
@@ -138,4 +148,5 @@ def test_delegation_context_prompt():
     assert "子 Agent 委派上下文协议" in text
     assert "lab-analyst" in text
     assert "training-analyst" in text
-    assert "question" in text
+    assert "`description`" in text
+    assert "`question`" not in text

@@ -10,7 +10,7 @@ tools:
 
 context_protocol:
   input_context:
-    - field: question
+    - field: description
       description: 用户原始问题，保持原意，不要改写设备名或日期
       required: true
 

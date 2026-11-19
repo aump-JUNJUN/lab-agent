@@ -91,16 +91,19 @@ async def chat_stream(
     if not settings.LAB_AGENT_ENABLED:
         return _placeholder_response()
 
+    from app.utils.datetime_utils import today_str
     from harness_engineering.agent.schema import AgentUnavailable, LabContext
     from harness_engineering.api_view import get_agent_loader
     from harness_engineering.api_view.stream_adapter import stream_agent_reply
 
     loader = get_agent_loader()  # 一个进程中只要一个loader(creat_main_agent)，得到单例agent
+    # 每个请求取一次服务器日期。提示词、缓存 key、trace 共用这一个值，避免跨午夜各取各的。
     ctx = LabContext(
         user_id=current_user.id,
         username=current_user.username,
         name=current_user.name,
         role=current_user.role,
+        today=today_str(),
     )
     request_id = uuid4().hex
     thread_id = data.thread_id or uuid4().hex

@@ -26,6 +26,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.utils.datetime_utils import today_str
 from harness_engineering.agent.main_agent import create_main_agent
 from harness_engineering.agent.schema import AgentUnavailable, LabContext
 from harness_engineering.agent.tools.mcp_client import load_mcp_tools
@@ -79,6 +80,7 @@ async def _resolve_identity() -> tuple[str, LabContext]:
                 username=str(user.get("username") or username),
                 name=str(user.get("name") or user.get("username") or username),
                 role=str(user.get("role") or ""),
+                today=today_str(),
             )
             return token, ctx
 
@@ -96,6 +98,7 @@ async def _resolve_identity() -> tuple[str, LabContext]:
             username=str(user.get("username") or ""),
             name=str(user.get("name") or user.get("username") or ""),
             role=str(user.get("role") or ""),
+            today=today_str(),
         )
         return token, ctx
 

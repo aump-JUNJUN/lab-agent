@@ -225,6 +225,42 @@ def test_enabled_agent_unavailable(db, monkeypatch):
     settings.LAB_AGENT_ENABLED = False
 
 
+def test_request_injects_server_date(db, monkeypatch):
+    """loader 先看到 ctx.today，再抛错。不依赖流式假对象。"""
+    from app.utils.datetime_utils import today_str
+    from harness_engineering.agent.schema import AgentUnavailable
+    import harness_engineering.api_view as api_view
+
+    settings.LAB_AGENT_ENABLED = True
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    seen = {}
+
+    class FakeLoader:
+        async def get(self, ctx, token):
+            seen["today"] = ctx.today
+            raise AgentUnavailable("AGENT_NOT_READY", "stop before stream")
+
+        def invalidate(self, ctx, token):
+            return None
+
+    monkeypatch.setattr(api_view, "get_agent_loader", lambda: FakeLoader())
+
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "今天开放吗"}]},
+    ) as res:
+        assert res.status_code == 200
+        body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert seen["today"] == today_str()
+    assert any(e.get("error_code") == "AGENT_NOT_READY" for e in events)
+    settings.LAB_AGENT_ENABLED = False
+
+
 def test_enabled_success_event_order(db, monkeypatch):
     settings.LAB_AGENT_ENABLED = True
     _student(db)

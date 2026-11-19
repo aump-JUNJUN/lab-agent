@@ -1,4 +1,4 @@
-"""按用户 + token 指纹缓存 Agent 实例。
+"""按用户 + 服务器日期 + token 指纹缓存 Agent 实例。
 
 调用链（见 app/api/ai.py）：
   get_agent_loader()  → 进程内一个 AgentLoader（单例）
@@ -37,8 +37,8 @@ class AgentLoader:
     注意两层「唯一」别混：
     - AgentLoader 本身：通常由 get_agent_loader() 做成进程单例（一本账）。
     - 缓存里的 Agent：按 key 存多份——
-        同一用户 + 同一 token → TTL 内复用同一 Agent
-        换用户 / token 变了（重登）→ 新 key → 新 Agent
+        同一用户 + 同一天 + 同一 token → TTL 内复用同一 Agent
+        换用户 / 跨天 / token 变了（重登）→ 新 key → 新 Agent
 
     满员时按 LRU 踢「最久没用」的；过期按 TTL 丢弃。
     """
@@ -65,14 +65,18 @@ class AgentLoader:
         self._guard = asyncio.Lock()  # 全局唯一的锁
 
     @staticmethod
-    def cache_key(user_id: int, token: str) -> str:
-        """user_id + token 指纹；不存原文 token，只留短哈希。"""
+    def cache_key(user_id: int, token: str, today: str) -> str:
+        """user_id + 日期 + token 指纹；不存原文 token，只留短哈希。
+
+        日期放进 key，跨天后提示词里的「今天」才会跟着重建。
+        token 指纹仍是最后一段，_Entry 用 rsplit 取它。
+        """
         fp = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
-        return f"{user_id}:{fp}"
+        return f"{user_id}:{today}:{fp}"
 
     async def get(self, ctx: LabContext, token: str) -> Any:
         """取或建 Agent：有且未过期则返回缓存，否则 await builder。"""
-        key = self.cache_key(ctx.user_id, token)
+        key = self.cache_key(ctx.user_id, token, ctx.today)
 
         # 先拿到（或创建）该 key 的锁；_guard 只罩住对 _locks 字典的改动
         async with self._guard:
@@ -107,8 +111,11 @@ class AgentLoader:
             return agent
 
     def invalidate(self, ctx: LabContext, token: str) -> None:
-        """主动失效（如鉴权过期），下次 get 会重建。"""
-        key = self.cache_key(ctx.user_id, token)
+        """主动失效（如鉴权过期），下次 get 会重建。
+
+        必须用这一轮 ctx.today。一轮对话跨过午夜时，重新取「现在」会拼出新 key，清不掉该清的缓存。
+        """
+        key = self.cache_key(ctx.user_id, token, ctx.today)
         self._cache.pop(key, None)
         self._locks.pop(key, None)
         logger.debug("agent cache invalidate key=%s", key)

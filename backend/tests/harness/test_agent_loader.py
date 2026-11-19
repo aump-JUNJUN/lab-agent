@@ -14,17 +14,45 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _ctx(user_id: int = 1) -> LabContext:
+def _ctx(user_id: int = 1, today: str = "2026-11-19") -> LabContext:
     return LabContext(
-        user_id=user_id, username=f"u{user_id}", name="n", role="student"
+        user_id=user_id,
+        username=f"u{user_id}",
+        name="n",
+        role="student",
+        today=today,
     )
 
 
 def test_cache_key_has_hash_not_token():
-    key = AgentLoader.cache_key(7, "super-secret-token")
-    assert key.startswith("7:")
+    key = AgentLoader.cache_key(7, "super-secret-token", "2026-11-19")
+    assert key.startswith("7:2026-11-19:")
     assert "super-secret-token" not in key
-    assert len(key.split(":")[1]) == 16
+    assert len(key.rsplit(":", 1)[-1]) == 16
+
+
+def test_cache_key_changes_with_date():
+    a = AgentLoader.cache_key(7, "tok", "2026-11-19")
+    b = AgentLoader.cache_key(7, "tok", "2026-11-20")
+    assert a != b
+    assert a.rsplit(":", 1)[-1] == b.rsplit(":", 1)[-1]
+
+
+def test_new_day_builds_new_agent():
+    builds = []
+
+    async def builder(ctx, token):
+        builds.append(ctx.today)
+        return {"date": ctx.today}
+
+    loader = AgentLoader(builder, ttl_seconds=300)
+    a = _run(loader.get(_ctx(today="2026-11-19"), "tok"))
+    b = _run(loader.get(_ctx(today="2026-11-19"), "tok"))
+    c = _run(loader.get(_ctx(today="2026-11-20"), "tok"))
+
+    assert a is b
+    assert c["date"] == "2026-11-20"
+    assert builds == ["2026-11-19", "2026-11-20"]
 
 
 def test_same_user_token_builds_once():

@@ -18,6 +18,7 @@ if str(BACKEND_ROOT) not in sys.path:
 
 import httpx
 
+from app.utils.datetime_utils import today_str
 from harness_engineering.agent.main_agent import create_main_agent
 from harness_engineering.agent.schema import LabContext
 
@@ -37,6 +38,7 @@ async def _resolve(token: str) -> LabContext:
         username=str(user["username"]),
         name=str(user.get("name") or user["username"]),
         role=str(user["role"]),
+        today=today_str(),
     )
 
 

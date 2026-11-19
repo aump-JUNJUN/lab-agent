@@ -29,13 +29,65 @@ from .tools.mcp_client import load_mcp_tools
 
 logger = logging.getLogger("lab_agent.agent")
 
-# 公有/私有就是一种分类标签：哪些是公共只读、哪些是私有只读，方便检查「两类是否都齐、有没有杂物」。
-# 公共只读：谁登录都能查的实验室目录/今日开放
-PUBLIC_READ_TOOLS = frozenset({"lab_list", "lab_get_today"})
-# 私有只读：只能查当前 JWT 对应用户自己的培训记录
+# 公共/派生只读：L1.2 接入 lab-analyst。
+# reservation_check_availability 会按当前 JWT 过滤培训/爽约状态，
+# 但只返回实验室容量与可约原因，不返回他人记录。
+PUBLIC_READ_TOOLS = frozenset(
+    {
+        "lab_list",
+        "lab_get_today",
+        "lab_get_detail",
+        "lab_get_open_status",
+        "lab_get_weekly_schedule",
+        "equipment_list",
+        "reservation_check_availability",
+    }
+)
+# 私有只读：只进 training-analyst
 PRIVATE_READ_TOOLS = frozenset({"training_list_mine"})
-# 装配白名单：MCP 多出来的工具一律 fail closed
+# 本层实际接线：8 个。LabGuardMiddleware 的审计名单也用这一组。
 ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
+# L1.1 已注册、本层不挂到任何子 Agent。L1.3 / L1.4 再接线。
+# 放行它们，是为了 MCP 先重启成 11 个工具时，AI 不会整体报「未授权工具」。
+DEFERRED_READ_TOOLS = frozenset(
+    {
+        "reservation_list_mine",
+        "reservation_no_show_status",
+        "search_lab_docs",
+    }
+)
+# MCP 已知全集：11 个。这之外的名字一律 fail closed。
+KNOWN_MCP_TOOLS = ALLOWED_READ_TOOLS | DEFERRED_READ_TOOLS
+
+# 子 Agent 必须精确持有的工具集。YAML 少写、多写、串角色都会在装配时失败。
+_EXPECTED_SUBAGENT_TOOLS = {
+    "lab-analyst": PUBLIC_READ_TOOLS,
+    "training-analyst": PRIVATE_READ_TOOLS,
+}
+
+
+def _validate_subagent_tool_sets(subagents: list[dict]) -> None:
+    """装配后核对每个子 Agent 的工具集合，防止 YAML 漏写或把私有工具塞进公共子 Agent。"""
+    actual = {
+        sub["name"]: {tool.name for tool in sub["tools"]}
+        for sub in subagents
+    }
+    for name, expected in _EXPECTED_SUBAGENT_TOOLS.items():
+        got = actual.get(name)
+        if got is None:
+            raise AgentUnavailable("AGENT_NOT_READY", f"缺少子 Agent：{name}")
+        if got != expected:
+            raise AgentUnavailable(
+                "AGENT_NOT_READY",
+                f"{name} 工具集不一致：多={sorted(got - expected)} "
+                f"缺={sorted(expected - got)}",
+            )
+    extra_agents = set(actual) - set(_EXPECTED_SUBAGENT_TOOLS)
+    if extra_agents:
+        raise AgentUnavailable(
+            "AGENT_NOT_READY",
+            f"出现未授权子 Agent：{sorted(extra_agents)}",
+        )
 
 
 async def create_main_agent(ctx: LabContext, user_token: str):
@@ -51,14 +103,13 @@ async def create_main_agent(ctx: LabContext, user_token: str):
 
     names = {tool.name for tool in mcp_tools}
 
-    # 公共/私有都要齐；多出来的工具一律拒（部署顺序：先 MCP 再 API）
-    missing = PUBLIC_READ_TOOLS - names
-    missing_private = PRIVATE_READ_TOOLS - names
-    extra = names - ALLOWED_READ_TOOLS
-    if missing or missing_private:
+    # 已接线的 8 个必须齐。DEFERRED 三个可以出现，但未知工具不能进模型视野。
+    missing = ALLOWED_READ_TOOLS - names
+    extra = names - KNOWN_MCP_TOOLS
+    if missing:
         raise AgentUnavailable(
             "AGENT_NOT_READY",
-            f"缺少必要工具：{sorted(missing | missing_private)}",
+            f"缺少必要工具：{sorted(missing)}",
         )
     if extra:
         raise AgentUnavailable(
@@ -70,12 +121,16 @@ async def create_main_agent(ctx: LabContext, user_token: str):
     if not configs:
         raise AgentUnavailable("AGENT_NOT_READY", "子 Agent 配置不可用")
 
-    # YAML 精确匹配工具名；私有工具只会进 training-analyst
+    # YAML 精确匹配工具名；随后再核对「挂上的集合」是否正好是本层接线。
     subagents = resolve_subagents(configs, mcp_tools)
+    _validate_subagent_tool_sets(subagents)
 
+    # 日期用这一轮 ctx.today，不再在这里取系统时间，避免和缓存 key 跨午夜对不上。
     system_prompt = MAIN_SYSTEM_PROMPT.format(
         display_name=ctx.name or ctx.username,
         role=ctx.role,
+        today=ctx.today,
+        weekday_text=ctx.weekday_text,
     ) + get_delegation_context_prompt(configs)
 
     configure_deepagents()

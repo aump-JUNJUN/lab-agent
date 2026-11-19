@@ -112,6 +112,17 @@ def test_auth_expired_stops_without_done():
     assert not any(e.get("type") == "token" for e in out)
 
 
+def test_all_wired_tools_have_labels():
+    from harness_engineering.agent.main_agent import ALLOWED_READ_TOOLS
+
+    assert set(sa._TOOL_LABELS) == ALLOWED_READ_TOOLS | {"task", "write_todos"}
+    assert sa._TOOL_LABELS["lab_get_detail"] == "查询实验室详情"
+    assert sa._TOOL_LABELS["lab_get_open_status"] == "查询开放状态"
+    assert sa._TOOL_LABELS["lab_get_weekly_schedule"] == "查询周作息"
+    assert sa._TOOL_LABELS["equipment_list"] == "查询设备"
+    assert sa._TOOL_LABELS["reservation_check_availability"] == "查询可约情况"
+
+
 def test_private_tool_chinese_label():
     items = [
         _msg(_tool_call("training_list_mine", "call-t")),
@@ -180,7 +191,7 @@ def test_trace_success_and_subgraph_ignored():
     from harness_engineering.api_view.trace_recorder import TurnTrace
 
     trace = TurnTrace(
-        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        ctx=LabContext(user_id=1, username="s", name="s", role="student", today="2026-11-19"),
         messages=[ChatMessage(role="user", content="有哪些实验室")],
         request_id="r",
         thread_id="tid-1",
@@ -214,7 +225,7 @@ def test_trace_auth_expired():
     from harness_engineering.api_view.trace_recorder import TurnTrace
 
     trace = TurnTrace(
-        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        ctx=LabContext(user_id=1, username="s", name="s", role="student", today="2026-11-19"),
         messages=[ChatMessage(role="user", content="hi")],
         request_id="r",
         thread_id="tid-1",
@@ -245,7 +256,7 @@ def test_trace_empty_answer():
     from harness_engineering.api_view.trace_recorder import TurnTrace
 
     trace = TurnTrace(
-        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        ctx=LabContext(user_id=1, username="s", name="s", role="student", today="2026-11-19"),
         messages=[ChatMessage(role="user", content="hi")],
         request_id="r",
         thread_id="tid-1",
@@ -262,7 +273,7 @@ def _trace():
     from harness_engineering.api_view.trace_recorder import TurnTrace
 
     return TurnTrace(
-        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        ctx=LabContext(user_id=1, username="s", name="s", role="student", today="2026-11-19"),
         messages=[ChatMessage(role="user", content="hi")],
         request_id="r",
         thread_id="tid-1",
@@ -346,7 +357,7 @@ def test_trace_write_failure_does_not_stop_sse():
             raise RuntimeError("disk")
 
     trace = TurnTrace(
-        ctx=LabContext(user_id=1, username="s", name="s", role="student"),
+        ctx=LabContext(user_id=1, username="s", name="s", role="student", today="2026-11-19"),
         messages=[ChatMessage(role="user", content="hi")],
         request_id="r",
         thread_id="tid-1",

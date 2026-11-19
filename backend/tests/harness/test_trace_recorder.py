@@ -22,7 +22,9 @@ def _run(coro):
 
 
 def _ctx() -> LabContext:
-    return LabContext(user_id=3, username="student1", name="甲", role="student")
+    return LabContext(
+        user_id=3, username="student1", name="甲", role="student", today="2026-11-19"
+    )
 
 
 def _msgs() -> list[ChatMessage]:
