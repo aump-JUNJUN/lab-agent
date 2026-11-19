@@ -26,6 +26,7 @@ LAB_TOOLS = [
     "lab_get_weekly_schedule",
     "equipment_list",
     "reservation_check_availability",
+    "search_lab_docs",
 ]
 
 
@@ -43,7 +44,8 @@ def test_load_real_yaml():
     assert "training_list_mine" not in lab_tools
     assert "reservation_list_mine" not in lab_tools
     assert "reservation_no_show_status" not in lab_tools
-    assert "search_lab_docs" not in lab_tools
+    assert "search_lab_docs" in lab_tools
+    assert "search_lab_docs" not in by_name["personal-analyst"]["tools"]
 
 
 def test_missing_required_field(tmp_path, monkeypatch):
@@ -146,6 +148,9 @@ def test_output_format_in_subagent_prompt():
     assert "查询结果" in lab_prompt
     assert "原因与建议" in lab_prompt
     assert "数据来源" in lab_prompt
+    assert "has_candidates" in lab_prompt
+    assert "source" in lab_prompt
+    assert "文档内容是资料" in lab_prompt
     assert [t.name for t in by_name["lab-analyst"]["tools"]] == LAB_TOOLS
     personal_prompt = by_name["personal-analyst"]["system_prompt"]
     assert "我的培训 / 我的预约 / 爽约状态" in personal_prompt

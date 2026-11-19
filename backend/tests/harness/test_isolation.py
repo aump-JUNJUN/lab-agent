@@ -11,11 +11,12 @@ from fastmcp.exceptions import ToolError
 from pydantic import TypeAdapter, ValidationError
 
 from harness_engineering.mcp_server.http_base import AUTH_REQUIRED
-from harness_engineering.mcp_server.tools import reservation_read_tools, training_tools
+from harness_engineering.mcp_server.tools import kb_tools, reservation_read_tools, training_tools
 from harness_engineering.mcp_server.tools.reservation_read_tools import (
     reservation_list_mine,
     reservation_no_show_status,
 )
+from harness_engineering.mcp_server.tools.kb_tools import search_lab_docs
 from harness_engineering.mcp_server.tools.training_tools import training_list_mine
 
 
@@ -230,3 +231,38 @@ def test_reservation_tools_reject_user_id_in_schema():
         TypeAdapter(ReservationListArgs).validate_python(
             {"scope": "all", "user_id": 2}
         )
+
+
+def test_kb_is_public_and_has_no_identity(monkeypatch):
+    """知识库对所有学生返回同一批公共文档，输出里没有身份字段。"""
+
+    async def fake_api_post(path, json_body=None, *, auth):
+        assert path == "/api/ai/kb/search"
+        assert "user_id" not in (json_body or {})
+        return {
+            "query": json_body["query"],
+            "has_candidates": True,
+            "hits": [
+                {
+                    "source": "爽约与限制.md",
+                    "score": 0.8,
+                    "content": "近 90 天未核销爽约达到 2 次后暂时不能新预约。",
+                    "user_id": 999,
+                    "user_name": "泄露",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(kb_tools, "api_post", fake_api_post)
+    assert "user_id" not in inspect.signature(search_lab_docs).parameters
+
+    async def once(auth: str) -> str:
+        return await search_lab_docs(_FakeContext(auth), "爽约几次不能预约")
+
+    a = json.loads(_run(once("Bearer tok-a")))
+    b = json.loads(_run(once("Bearer tok-b")))
+    assert a == b
+    blob = json.dumps(a, ensure_ascii=False)
+    assert "user_id" not in blob
+    assert "user_name" not in blob
+    assert a["hits"][0]["source"] == "爽约与限制.md"

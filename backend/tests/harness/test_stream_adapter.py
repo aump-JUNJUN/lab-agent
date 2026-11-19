@@ -123,6 +123,7 @@ def test_all_wired_tools_have_labels():
     assert sa._TOOL_LABELS["reservation_check_availability"] == "查询可约情况"
     assert sa._TOOL_LABELS["reservation_list_mine"] == "查询我的预约"
     assert sa._TOOL_LABELS["reservation_no_show_status"] == "查询爽约状态"
+    assert sa._TOOL_LABELS["search_lab_docs"] == "检索知识库"
 
 
 def test_private_tool_chinese_label():

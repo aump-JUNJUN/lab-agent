@@ -54,9 +54,9 @@ def test_allowed_tools_are_read_only():
         "shell",
     }
     assert ALLOWED_READ_TOOLS == PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
-    assert len(ALLOWED_READ_TOOLS) == 10
+    assert len(ALLOWED_READ_TOOLS) == 11
     assert len(KNOWN_MCP_TOOLS) == 11
-    assert DEFERRED_READ_TOOLS == {"search_lab_docs"}
+    assert DEFERRED_READ_TOOLS == set()
     assert KNOWN_MCP_TOOLS - ALLOWED_READ_TOOLS == DEFERRED_READ_TOOLS
     assert not (ALLOWED_READ_TOOLS & write_like)
 
@@ -73,6 +73,7 @@ def test_create_main_agent_checkpointer_none(monkeypatch):
             _tool("lab_get_weekly_schedule"),
             _tool("equipment_list"),
             _tool("reservation_check_availability"),
+            _tool("search_lab_docs"),
             _tool("training_list_mine"),
             _tool("reservation_list_mine"),
             _tool("reservation_no_show_status"),

@@ -7,8 +7,35 @@ import json
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 
-from ..http_base import BAD_RESPONSE, api_post, get_auth_header
+from ..http_base import FORWARDED_REASON_CODES, api_post, get_auth_header
 from ._common import invalid_argument
+
+# 这些上游失败如果原样抛出，UPSTREAM_UNAVAILABLE 会让整轮 SSE 终止。
+# 知识库挂了只说明暂不可用，鉴权失败仍按原错误码交给 L0。
+_KB_DOWNGRADE = {
+    "UPSTREAM_UNAVAILABLE",
+    "BAD_RESPONSE",
+    "BUSINESS_ERROR",
+    "BUSINESS_ERROR_HTTP",
+}
+
+
+def _error_code(exc: BaseException) -> str | None:
+    try:
+        payload = json.loads(str(exc))
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if isinstance(payload, dict):
+        code = payload.get("error_code")
+        return code if isinstance(code, str) else None
+    return None
+
+
+def _kb_unavailable(exc: ToolError) -> ToolError:
+    """把知识库上游故障收成 KB_UNAVAILABLE，避免整轮对话被掐断。"""
+    if _error_code(exc) in _KB_DOWNGRADE:
+        return ToolError(FORWARDED_REASON_CODES["KB_UNAVAILABLE"])
+    return exc
 
 
 async def search_lab_docs(ctx: Context, query: str) -> str:
@@ -18,20 +45,23 @@ async def search_lab_docs(ctx: Context, query: str) -> str:
         raise invalid_argument("query 不能为空")
     if len(cleaned) > 200:
         raise invalid_argument("query 不能超过 200 个字")
-    data = await api_post(
-        "/api/ai/kb/search",
-        {"query": cleaned},
-        auth=get_auth_header(ctx),
-    )
+    try:
+        data = await api_post(
+            "/api/ai/kb/search",
+            {"query": cleaned},
+            auth=get_auth_header(ctx),
+        )
+    except ToolError as exc:
+        raise _kb_unavailable(exc) from exc
     if not isinstance(data, dict):
-        raise ToolError(BAD_RESPONSE)
+        raise ToolError(FORWARDED_REASON_CODES["KB_UNAVAILABLE"])
     raw_hits = data.get("hits") or []
     if not isinstance(raw_hits, list):
-        raise ToolError(BAD_RESPONSE)
+        raise ToolError(FORWARDED_REASON_CODES["KB_UNAVAILABLE"])
     hits = []
     for hit in raw_hits:
         if not isinstance(hit, dict):
-            raise ToolError(BAD_RESPONSE)
+            raise ToolError(FORWARDED_REASON_CODES["KB_UNAVAILABLE"])
         hits.append(
             {
                 "source": hit.get("source"),

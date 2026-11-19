@@ -29,7 +29,7 @@ from .tools.mcp_client import load_mcp_tools
 
 logger = logging.getLogger("lab_agent.agent")
 
-# 公共/派生只读：L1.2 接入 lab-analyst。
+# 公共/派生只读：L1.4 把知识库接进 lab-analyst，共 8 个。
 # reservation_check_availability 会按当前 JWT 过滤培训/爽约状态，
 # 但只返回实验室容量与可约原因，不返回他人记录。
 PUBLIC_READ_TOOLS = frozenset(
@@ -41,6 +41,7 @@ PUBLIC_READ_TOOLS = frozenset(
         "lab_get_weekly_schedule",
         "equipment_list",
         "reservation_check_availability",
+        "search_lab_docs",
     }
 )
 # 私有只读：只进 personal-analyst。身份由 JWT 透传，工具不接收 user_id。
@@ -51,10 +52,10 @@ PRIVATE_READ_TOOLS = frozenset(
         "reservation_no_show_status",
     }
 )
-# 本层实际接线：10 个。LabGuardMiddleware 的审计名单也用这一组。
+# 本层全部接线：11 个。LabGuardMiddleware 的审计名单也用这一组。
 ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
-# L1.1 已注册、L1.4 才接线。只剩知识库，避免制度说明被模型凭常识回答。
-DEFERRED_READ_TOOLS = frozenset({"search_lab_docs"})
+# L1.4 不再延后工具。留空集合，避免测试和导入对这个名字报错。
+DEFERRED_READ_TOOLS = frozenset()
 # MCP 已知全集：11 个。这之外的名字一律 fail closed。
 KNOWN_MCP_TOOLS = ALLOWED_READ_TOOLS | DEFERRED_READ_TOOLS
 
@@ -102,7 +103,7 @@ async def create_main_agent(ctx: LabContext, user_token: str):
 
     names = {tool.name for tool in mcp_tools}
 
-    # 已接线的 10 个必须齐。search_lab_docs 可以出现，但未知工具不能进模型视野。
+    # 已接线的 11 个必须齐。已知集合之外的工具不能进模型视野。
     missing = ALLOWED_READ_TOOLS - names
     extra = names - KNOWN_MCP_TOOLS
     if missing:

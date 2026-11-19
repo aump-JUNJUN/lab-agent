@@ -9,7 +9,11 @@ import json
 import pytest
 from fastmcp.exceptions import ToolError
 
-from harness_engineering.mcp_server.http_base import FORWARDED_REASON_CODES
+from harness_engineering.mcp_server.http_base import (
+    AUTH_EXPIRED,
+    FORWARDED_REASON_CODES,
+    UPSTREAM_UNAVAILABLE,
+)
 from harness_engineering.mcp_server.tools import kb_tools
 
 
@@ -81,6 +85,28 @@ def test_kb_unavailable_is_not_swallowed(monkeypatch):
     with pytest.raises(ToolError) as exc:
         _run(kb_tools.search_lab_docs(_FakeContext(), "爽约"))
     assert "KB_UNAVAILABLE" in str(exc.value)
+
+
+def test_upstream_error_becomes_kb_unavailable(monkeypatch):
+    async def fake_api_post(*args, **kwargs):
+        raise ToolError(UPSTREAM_UNAVAILABLE)
+
+    monkeypatch.setattr(kb_tools, "api_post", fake_api_post)
+    with pytest.raises(ToolError) as exc:
+        _run(kb_tools.search_lab_docs(_FakeContext(), "爽约"))
+    assert "KB_UNAVAILABLE" in str(exc.value)
+    assert "UPSTREAM_UNAVAILABLE" not in str(exc.value)
+
+
+def test_auth_expired_is_not_downgraded(monkeypatch):
+    async def fake_api_post(*args, **kwargs):
+        raise ToolError(AUTH_EXPIRED)
+
+    monkeypatch.setattr(kb_tools, "api_post", fake_api_post)
+    with pytest.raises(ToolError) as exc:
+        _run(kb_tools.search_lab_docs(_FakeContext(), "爽约"))
+    assert "AUTH_EXPIRED" in str(exc.value)
+    assert "KB_UNAVAILABLE" not in str(exc.value)
 
 
 def test_no_candidates_is_success(monkeypatch):
