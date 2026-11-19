@@ -26,10 +26,18 @@ def test_login_documentation_url():
     assert oauth2_scheme.model.flows.password.tokenUrl == "/api/auth/login"
 
 
-def test_knowledge_matches_reservation_rules():
+def test_knowledge_base_docs_are_consistent():
     directory = Path(__file__).resolve().parents[1] / "data" / "kb"
-    booking = (directory / "预约规则.md").read_text(encoding="utf-8")
-    equipment = (directory / "设备使用.md").read_text(encoding="utf-8")
-    assert "本人只能取消待审核" in booking
-    assert "分别判断时段冲突，互不占用" in equipment
-    assert len(list(directory.glob("*.md"))) == 4
+    docs = {path.name: path.read_text(encoding="utf-8") for path in directory.glob("*.md")}
+
+    assert len(docs) == 9
+    # 一期已废弃「设备单与实验室单互不占用」，知识库不能保留旧说法
+    assert all("互不占用" not in text for text in docs.values())
+
+    assert "约了设备的申请，人数同样占用座位" in docs["预约资格与规则.md"]
+    assert "只有「待审核」的预约可以由本人取消" in docs["取消与闭馆.md"]
+    assert "开始时间 + 15 分钟" in docs["签到与签退.md"]
+    assert "累计达到 2 次" in docs["爽约与限制.md"]
+    assert "通过日期 ≤ 预约日期 ≤ 失效日期" in docs["培训规则.md"]
+    # 开放时间以实时配置为准，知识库不再硬编码具体实验室时段
+    assert "本文不列具体时间表" in docs["开放时间与作息.md"]

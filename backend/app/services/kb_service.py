@@ -76,7 +76,7 @@ def search(query: str):
 
     """
     以下是检索出来的资料：
-    [预约规则.md]
+    [预约总流程.md]
 
     # 实验室预约规则...
 
@@ -97,3 +97,5 @@ def search(query: str):
     score_parts.sort(key=lambda x: x["score"], reverse=True)
     final_parts = [item["content"] for item in score_parts[:2]]
     return "\n\n".join(final_parts)
+
+
