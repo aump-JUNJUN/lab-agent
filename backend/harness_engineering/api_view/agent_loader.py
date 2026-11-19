@@ -41,6 +41,7 @@ class AgentLoader:
         换用户 / 跨天 / token 变了（重登）→ 新 key → 新 Agent
 
     满员时按 LRU 踢「最久没用」的；过期按 TTL 丢弃。
+    缓存里的 Agent 过期或被淘汰之后，对话并不会因此被保存下来。
     """
 
     def __init__(
