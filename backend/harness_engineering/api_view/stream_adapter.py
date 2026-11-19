@@ -304,6 +304,13 @@ async def adapt_graph_stream(
 
                 message, metadata = _split_message_chunk(chunk)
                 subgraph = namespace_is_subgraph(namespace)
+
+                """
+                图在流式输出时，主模型的回答、工具调用，以及评分模型的反馈，都会变成一条条 messages 事件。评分相关消息通常带 lc_source=rubric_grader，或者节点名里带 rubric。
+
+                _is_rubric_message 认出这类消息后，这里直接 continue，后面把正文变成 token、把工具调用变成步骤条的逻辑都不会跑到它。所以用户看不到「哪条标准没过」这类评分草稿，只能看到业务工具步骤和最终回答。
+
+                """
                 # 评分草稿和反馈不进步骤条，也不进正文。
                 if _is_rubric_message(message, metadata):
                     continue
