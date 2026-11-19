@@ -24,6 +24,7 @@ class LabScheduleSaveRequest(BaseModel):
 
 class LabOpenStatusResponse(BaseModel):
     lab_id: int
+    lab_name: str | None = None
     date: str
     is_open: bool
     open_time: str | None = None

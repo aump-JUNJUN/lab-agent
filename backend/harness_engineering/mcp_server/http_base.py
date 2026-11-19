@@ -37,6 +37,16 @@ BUSINESS_ERROR_HTTP = json.dumps(
     {"error_code": "BUSINESS_ERROR", "message": "上游 HTTP 状态异常"},
     ensure_ascii=False,
 )
+BUSINESS_ERROR = json.dumps(
+    {"error_code": "BUSINESS_ERROR", "message": "业务查询未成功"},
+    ensure_ascii=False,
+)
+FORWARDED_REASON_CODES = {
+    "KB_UNAVAILABLE": json.dumps(
+        {"error_code": "KB_UNAVAILABLE", "message": "知识库暂时不可用"},
+        ensure_ascii=False,
+    ),
+}
 
 _client: httpx.AsyncClient | None = None
 
@@ -73,38 +83,26 @@ async def close_client() -> None:
     _client = None
 
 
-async def api_get(
+async def _send(
+    method: str,
     path: str,
-    params: dict[str, Any] | None = None,
     *,
+    params: dict[str, Any] | None = None,
+    json_body: dict[str, Any] | None = None,
     auth: str,
 ) -> Any:
-    """GET 业务 FastAPI，解包统一响应，成功只返回 data。
-
-    调用方（lab_tools / training_tools）典型用法：
-        data = await api_get("/api/lab/list", {...}, auth=get_auth_header(ctx))
-
-    设计要点：
-    - auth 必须每次调用传入（来自 MCP Context 的 Authorization），
-      绝不能写进全局 httpx client.headers，否则会串用户。
-    - 业务侧约定 body 为 {code, message, data}；这里只把 data 还给工具。
-    - 失败一律转成 ToolError(JSON 字符串)，方便 stream_adapter 按 error_code 识别
-      （如 AUTH_EXPIRED → 终止 SSE 并 invalidate 缓存）。
-    - 日志只记 path / status / 耗时，不打印 token、不打印响应正文。
-    """
-    # None 的查询参数不传给上游（避免 ?keywords=None 这类脏参数）
+    """发一次业务请求。auth 只挂在这一次请求上，不进全局 client。"""
     clean = {k: v for k, v in (params or {}).items() if v is not None}
     started = time.perf_counter()
     try:
-        # base_url 在 get_client() 里已配好（LAB_API_BASE_URL，默认 :8000）
-        # Authorization 只挂在这一次请求上
-        response = await get_client().get(
+        response = await get_client().request(
+            method,
             path,
-            params=clean,
+            params=clean if params is not None else None,
+            json=json_body,
             headers={"Authorization": auth},
         )
     except (httpx.TimeoutException, httpx.HTTPError) as exc:
-        # 连不上 / 超时 / 传输错误 → 统一当成上游不可用
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         logger.warning(
             "upstream error path=%s elapsed_ms=%s err=%s",
@@ -113,17 +111,17 @@ async def api_get(
             exc.__class__.__name__,
         )
         raise ToolError(UPSTREAM_UNAVAILABLE) from exc
+    return _unwrap(response, path, started)
 
+
+def _unwrap(response: httpx.Response, path: str, started: float) -> Any:
     elapsed_ms = int((time.perf_counter() - started) * 1000)
 
-    # ---- HTTP 层状态码 ----
     if response.status_code == 401:
-        # JWT 过期或无效：流适配器看到 AUTH_EXPIRED 会停推并清 Agent 缓存
         logger.info("upstream 401 path=%s elapsed_ms=%s", path, elapsed_ms)
         raise ToolError(AUTH_EXPIRED)
 
     if response.status_code >= 500:
-        # 业务服务挂了或内部错误
         logger.warning(
             "upstream 5xx path=%s status=%s elapsed_ms=%s",
             path,
@@ -131,9 +129,8 @@ async def api_get(
             elapsed_ms,
         )
         raise ToolError(UPSTREAM_UNAVAILABLE)
-        
+
     if response.status_code != 200:
-        # 其它非 200（如 404/403 的 HTTP 形态）→ 笼统业务 HTTP 错误
         logger.warning(
             "upstream http path=%s status=%s elapsed_ms=%s",
             path,
@@ -142,7 +139,6 @@ async def api_get(
         )
         raise ToolError(BUSINESS_ERROR_HTTP)
 
-    # ---- Body：必须是 JSON 对象，且业务 code == 200 ----
     try:
         payload = response.json()
     except ValueError as exc:
@@ -152,24 +148,17 @@ async def api_get(
     if not isinstance(payload, dict):
         raise ToolError(BAD_RESPONSE)
     if payload.get("code") != 200:
-        # HTTP 200 但业务 code 不是 200。短原因给模型和 trace，不把页面文案送进聊天框。
         logger.info(
             "upstream business code path=%s code=%s elapsed_ms=%s",
             path,
             payload.get("code"),
             elapsed_ms,
         )
-
-        # http_base 按这个格式写，stream_adapter 的 _parse_tool_error 按这个格式读。两边约定好了，模型拿到的就是这段文字。
-        raise ToolError(
-            json.dumps(
-                {
-                    "error_code": "BUSINESS_ERROR",
-                    "message": "业务查询未成功",
-                },
-                ensure_ascii=False,
-            )
-        )
+        data = payload.get("data")
+        reason_code = data.get("reason_code") if isinstance(data, dict) else None
+        if reason_code in FORWARDED_REASON_CODES:
+            raise ToolError(FORWARDED_REASON_CODES[reason_code])
+        raise ToolError(BUSINESS_ERROR)
 
     logger.info(
         "upstream ok path=%s status=%s elapsed_ms=%s",
@@ -177,5 +166,28 @@ async def api_get(
         response.status_code,
         elapsed_ms,
     )
-    # 工具只关心 data（list/total 或单条对象）；外层包装剥掉
     return payload.get("data")
+
+
+async def api_get(
+    path: str,
+    params: dict[str, Any] | None = None,
+    *,
+    auth: str,
+) -> Any:
+    """GET 业务 FastAPI，解包统一响应，成功只返回 data。
+
+    auth 必须每次调用传入，绝不能写进全局 httpx client.headers。
+    日志只记 path / status / 耗时，不打印 token、不打印响应正文。
+    """
+    return await _send("GET", path, params=params or {}, auth=auth)
+
+
+async def api_post(
+    path: str,
+    json_body: dict[str, Any] | None = None,
+    *,
+    auth: str,
+) -> Any:
+    """POST 业务 FastAPI。语义与 api_get 相同，body 不进 URL。"""
+    return await _send("POST", path, json_body=json_body, auth=auth)

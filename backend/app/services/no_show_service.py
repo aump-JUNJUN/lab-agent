@@ -4,10 +4,11 @@ from datetime import timedelta
 from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
-from app.common.enums import NO_SHOW_WINDOW_DAYS, ReservationStatus
+from app.common.enums import NO_SHOW_LIMIT, NO_SHOW_WINDOW_DAYS, ReservationStatus
 from app.common.exceptions import BusinessException
 from app.models.reservation import Reservation
 from app.models.user import User
+from app.schemas.reservation import NoShowStatusResponse
 from app.utils.datetime_utils import current_datetime, parse_date, today_str
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,19 @@ def get_no_show_count(db: Session, user_id: int) -> int:
         )
         .scalar()
         or 0
+    )
+
+
+def get_no_show_status(db: Session, user_id: int) -> NoShowStatusResponse:
+    """当前用户近 90 天未核销爽约状态。口径与 get_no_show_count 一致。"""
+    count = get_no_show_count(db, user_id)
+    return NoShowStatusResponse(
+        count=count,
+        limit=NO_SHOW_LIMIT,
+        window_days=NO_SHOW_WINDOW_DAYS,
+        window_start=_window_start(),
+        blocked=count >= NO_SHOW_LIMIT,
+        remaining=max(NO_SHOW_LIMIT - count, 0),
     )
 
 

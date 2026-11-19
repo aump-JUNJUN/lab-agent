@@ -30,6 +30,7 @@ sys.modules["app.config"] = config
 
 kb = types.ModuleType("app.services.kb_service")
 kb.search = lambda **kwargs: ""
+kb.search_hits = lambda query, top_k=2: []
 kb.warmup = lambda: None
 sys.modules["app.services.kb_service"] = kb
 

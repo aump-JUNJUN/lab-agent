@@ -57,6 +57,7 @@ def get_lab_open_status(
         return Response.success(
             data=LabOpenStatusResponse(
                 lab_id=lab.id,
+                lab_name=lab.name,
                 date=date,
                 is_open=False,
                 reason_code="LAB_CLOSED",
@@ -66,10 +67,11 @@ def get_lab_open_status(
 
     status = lab_schedule_service.resolve_open_status(db, lab, date)
     return Response.success(
-        data=LabOpenStatusResponse(
-            lab_id=lab.id,
-            date=date,
-            is_open=status.is_open,
+            data=LabOpenStatusResponse(
+                lab_id=lab.id,
+                lab_name=lab.name,
+                date=date,
+                is_open=status.is_open,
             open_time=status.open_time,
             close_time=status.close_time,
             reason_code=status.reason_code,

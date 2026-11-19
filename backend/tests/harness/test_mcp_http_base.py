@@ -166,3 +166,87 @@ def test_api_get_network_error(monkeypatch):
         _run(http_base.api_get("/api/lab/list", auth="Bearer tok"))
     assert "UPSTREAM_UNAVAILABLE" in str(exc.value)
     _run(client.aclose())
+
+
+def test_api_post_success_sends_json_body(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["body"] = json.loads(request.content.decode("utf-8"))
+        seen["query"] = request.url.query
+        assert request.headers.get("authorization") == "Bearer tok"
+        return httpx.Response(
+            200,
+            json={"code": 200, "message": "ok", "data": {"hits": []}},
+        )
+
+    client = httpx.AsyncClient(
+        base_url="http://test",
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+    monkeypatch.setattr(http_base, "_client", client)
+    data = _run(
+        http_base.api_post(
+            "/api/ai/kb/search",
+            {"query": "爽约"},
+            auth="Bearer tok",
+        )
+    )
+    assert data == {"hits": []}
+    assert seen["method"] == "POST"
+    assert seen["body"] == {"query": "爽约"}
+    assert seen["query"] in ("", b"")
+    _run(client.aclose())
+
+
+def test_api_post_forwards_kb_unavailable(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "code": 503,
+                "message": "知识库暂时不可用",
+                "data": {"reason_code": "KB_UNAVAILABLE", "details": {}},
+            },
+        )
+
+    client = httpx.AsyncClient(
+        base_url="http://test",
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+    monkeypatch.setattr(http_base, "_client", client)
+    with pytest.raises(ToolError) as exc:
+        _run(http_base.api_post("/api/ai/kb/search", {"query": "x"}, auth="Bearer tok"))
+    payload = json.loads(str(exc.value))
+    assert payload["error_code"] == "KB_UNAVAILABLE"
+    _run(client.aclose())
+
+
+def test_api_post_does_not_log_token_or_body(monkeypatch, caplog):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"code": 200, "message": "ok", "data": {"hits": []}},
+        )
+
+    client = httpx.AsyncClient(
+        base_url="http://test",
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+    monkeypatch.setattr(http_base, "_client", client)
+    with caplog.at_level("INFO"):
+        _run(
+            http_base.api_post(
+                "/api/ai/kb/search",
+                {"query": "secret-query"},
+                auth="Bearer super-secret-token",
+            )
+        )
+    text = caplog.text
+    assert "super-secret-token" not in text
+    assert "secret-query" not in text
+    _run(client.aclose())

@@ -6,6 +6,7 @@ from chromadb.api.models.Collection import Collection
 from chromadb.utils import embedding_functions
 import chromadb
 from app.config import BASE_DIR
+from app.services.kb_ranking import KB_DEFAULT_TOP_K, KB_MIN_SCORE, rank_hits
 
 logger = logging.getLogger(__name__)
 
@@ -63,39 +64,33 @@ def warmup():
         col.query(query_texts=["预热"], n_results=1)
 
 
-def search(query: str):
-    """根据关键字去检索向量库"""
+
+def search_hits(query: str, top_k: int = KB_DEFAULT_TOP_K) -> list[dict]:
+    """返回 [{source, score, content}]，按 score 降序，最多 top_k 条。"""
+    cleaned = (query or "").strip()
+    if not cleaned:
+        return []
+
     col = get_collcetion()
-    if col.count() == 0:
-        return ""
-    limit = min(5, col.count())
-    res = col.query(query_texts=[query], n_results=limit)
+    total = col.count()
+    if total == 0:
+        return []
+
+    n = min(top_k * 2, total)
+    res = col.query(query_texts=[cleaned], n_results=n)
+
     docs = (res.get("documents") or [[]])[0]
     metas = (res.get("metadatas") or [[]])[0]
     distances = (res.get("distances") or [[]])[0]
 
-    """
-    以下是检索出来的资料：
-    [预约总流程.md]
-
-    # 实验室预约规则...
-
-    
-    [安全规范.md]
-
-    安全规范....
-    """
-    score_parts = []
-    for doc, metas, dist in zip(docs, metas, distances):
-        # 0-1 越接近1表示越相关
-        score = 1 / (1 + dist)
-        if score < 0.5:
-            continue
-        name = metas.get("source") or ""
-        score_parts.append({"score": score, "content": f"[{name}]\n{doc}"})
-    logger.debug("kb hit count=%s", len(score_parts))
-    score_parts.sort(key=lambda x: x["score"], reverse=True)
-    final_parts = [item["content"] for item in score_parts[:2]]
-    return "\n\n".join(final_parts)
+    candidates = [
+        {
+            "source": (meta or {}).get("source") or "",
+            "score": 1 / (1 + dist),
+            "content": doc,
+        }
+        for doc, meta, dist in zip(docs, metas, distances)
+    ]
+    return rank_hits(candidates, top_k=top_k, min_score=KB_MIN_SCORE)
 
 

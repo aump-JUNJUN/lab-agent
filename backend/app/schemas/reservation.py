@@ -46,6 +46,8 @@ class ReservationResponse(BaseModel):
     reason: str | None = None
     cancel_source: str | None = None
     status: int
+    status_text: str | None = None
+    next_action: str | None = None
     check_in_time: datetime | None = None
     check_out_time: datetime | None = None
     usage_note: str | None = None
@@ -72,3 +74,40 @@ class VoidNoShowRequest(BaseModel):
 class AuditReservationRequest(BaseModel):
     status: int  # 1 通过 | 2 拒绝
     reason: str | None = None
+
+
+class StatusCount(BaseModel):
+    status: int
+    status_text: str
+    count: int
+
+
+class ReservationBrief(BaseModel):
+    id: int
+    lab_id: int
+    lab_name: str | None = None
+    date: str
+    start_time: str
+    end_time: str
+    purpose: str
+    people_count: int
+    status: int
+    status_text: str
+    next_action: str
+    reason: str | None = None
+    items: list[ReservationItemResponse] = []
+
+
+class MineSummaryResponse(BaseModel):
+    total: int
+    by_status: list[StatusCount]
+    upcoming: list[ReservationBrief]
+
+
+class NoShowStatusResponse(BaseModel):
+    count: int
+    limit: int
+    window_days: int
+    window_start: str
+    blocked: bool
+    remaining: int

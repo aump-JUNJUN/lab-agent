@@ -67,7 +67,17 @@ async def main() -> int:
     print("TOOLS", names)
     # L0.5 起允许私有工具并存；公共工具必须齐，禁止凭空多出的写工具
     required_public = {"lab_get_today", "lab_list"}
-    allowed = required_public | {"training_list_mine"}
+    allowed = required_public | {
+        "training_list_mine",
+        "lab_get_detail",
+        "lab_get_open_status",
+        "lab_get_weekly_schedule",
+        "equipment_list",
+        "reservation_check_availability",
+        "reservation_list_mine",
+        "reservation_no_show_status",
+        "search_lab_docs",
+    }
     missing = sorted(required_public - set(names))
     extra = sorted(set(names) - allowed)
     if missing:

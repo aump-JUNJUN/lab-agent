@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.common.response import Response
@@ -30,6 +30,43 @@ def get_reservation_page_list(
         db, current_user, page, page_size, status, no_show_voided
     )
     return Response.success(data=res)
+
+
+@router.get("/mine")
+def get_my_reservation_page_list(
+    page: int = 1,
+    page_size: int = 10,
+    status: int | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """分页查询当前登录用户自己的预约。任何角色都固定按 JWT 用户过滤。"""
+    res = reservation_service.get_reservation_page_list(
+        db, current_user, page, page_size, status, None, force_mine=True
+    )
+    return Response.success(data=res)
+
+
+@router.get("/mine-summary")
+def get_mine_summary(
+    days: int = Query(7, ge=1, le=30),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """当前用户近期仍占用名额的预约概览。"""
+    res = reservation_service.get_mine_summary(db, current_user, days)
+    return Response.success(data=res)
+
+
+@router.get("/no-show-status")
+def get_no_show_status(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """当前用户未核销爽约次数与是否被限制新预约。"""
+    return Response.success(
+        data=no_show_service.get_no_show_status(db, current_user.id)
+    )
 
 
 @router.get("/availability")

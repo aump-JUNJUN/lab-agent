@@ -22,10 +22,14 @@ from app.models.lab import Lab
 from app.models.reservation import Reservation, ReservationItem
 from app.models.user import User
 from app.schemas.reservation import (
+    MineSummaryResponse,
+    ReservationBrief,
     ReservationCreateRequest,
     ReservationItemResponse,
     ReservationResponse,
+    StatusCount,
 )
+from app.services.reservation_status import next_action, status_text
 from app.services import (
     lab_schedule_service,
     no_show_service,
@@ -57,13 +61,14 @@ def get_reservation_page_list(
     page_size: int,
     status: int | None = None,
     no_show_voided: int | None = None,
+    force_mine: bool = False,
 ):
-    """查询预约的记录"""
+    """查询预约的记录。force_mine 只给 /mine 使用，/list 不传。"""
     query = db.query(Reservation).options(
         selectinload(Reservation.items).selectinload(ReservationItem.equipment),
         selectinload(Reservation.voided_by_user),
     )
-    if current_user.role != "admin":
+    if force_mine or current_user.role != "admin":
         query = query.filter(Reservation.user_id == current_user.id)
     if status is not None:
         query = query.filter(Reservation.status == status)
@@ -82,6 +87,8 @@ def get_reservation_page_list(
     result = []
     for item in items:
         res = ReservationResponse.model_validate(item)
+        res.status_text = status_text(res.status)
+        res.next_action = next_action(res.status)
         res.user_name = item.user.name if item.user else None
         res.lab_name = item.lab.name if item.lab else None
         res.voided_by_name = (
@@ -114,6 +121,73 @@ def get_reservation_page_list(
         result.append(res)
 
     return PageResponse(list=result, total=total)
+
+
+def get_mine_summary(
+    db: Session, current_user: User, days: int = 7
+) -> MineSummaryResponse:
+    """当前用户窗口内仍占用名额的预约概览。窗口含今天，共 days 个自然日。"""
+    start = today_str()
+    end = (parse_date(start) + timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    occupying = (
+        Reservation.user_id == current_user.id,
+        Reservation.date >= start,
+        Reservation.date <= end,
+        Reservation.status.in_(tuple(OCCUPYING_STATUSES)),
+    )
+    total = db.query(func.count(Reservation.id)).filter(*occupying).scalar() or 0
+    status_rows = (
+        db.query(Reservation.status, func.count(Reservation.id))
+        .filter(*occupying)
+        .group_by(Reservation.status)
+        .all()
+    )
+    counts = {int(status): int(count) for status, count in status_rows}
+    by_status = [
+        StatusCount(status=code, status_text=status_text(code), count=counts[code])
+        for code in (0, 1, 5)
+        if counts.get(code, 0) > 0
+    ]
+    upcoming_rows = (
+        db.query(Reservation)
+        .options(
+            selectinload(Reservation.items).selectinload(ReservationItem.equipment),
+            selectinload(Reservation.lab),
+        )
+        .filter(*occupying)
+        .order_by(
+            Reservation.date.asc(),
+            Reservation.start_time.asc(),
+            Reservation.id.asc(),
+        )
+        .limit(20)
+        .all()
+    )
+    upcoming = [_reservation_brief(item) for item in upcoming_rows]
+    return MineSummaryResponse(total=int(total), by_status=by_status, upcoming=upcoming)
+
+
+def _reservation_brief(item: Reservation) -> ReservationBrief:
+    details = []
+    for detail in item.items:
+        row = ReservationItemResponse.model_validate(detail)
+        row.equipment_name = detail.equipment.name if detail.equipment else None
+        details.append(row)
+    return ReservationBrief(
+        id=item.id,
+        lab_id=item.lab_id,
+        lab_name=item.lab.name if item.lab else None,
+        date=item.date,
+        start_time=item.start_time,
+        end_time=item.end_time,
+        purpose=item.purpose,
+        people_count=item.people_count,
+        status=item.status,
+        status_text=status_text(item.status),
+        next_action=next_action(item.status),
+        reason=item.reason,
+        items=details,
+    )
 
 
 def _raise_issue(issue: RuleIssue | None):
