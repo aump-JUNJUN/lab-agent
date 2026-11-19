@@ -1,0 +1,22 @@
+{
+  "action_requests": [
+    {
+      "name": "spike_write",
+      "args": {
+        "reservation_id": 1,
+        "note": "spike"
+      },
+      "description": "Tool execution requires approval\n\nTool: spike_write\nArgs: {'reservation_id': 1, 'note': 'spike'}"
+    }
+  ],
+  "review_configs": [
+    {
+      "action_name": "spike_write",
+      "allowed_decisions": [
+        "approve",
+        "reject",
+        "edit"
+      ]
+    }
+  ]
+}
