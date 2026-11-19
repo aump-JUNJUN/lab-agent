@@ -5,6 +5,11 @@ from __future__ import annotations
 import logging
 
 from deepagents import create_deep_agent
+
+try:
+    from deepagents import RubricMiddleware
+except ImportError:  # pragma: no cover - 版本兜底
+    RubricMiddleware = None  # type: ignore[misc, assignment]
 from deepagents.backends import StateBackend
 from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
@@ -16,6 +21,12 @@ from .config import (
     MAX_TOOL_CALLS,
     configure_deepagents,
     get_llm,
+    get_rubric_llm,
+)
+from .rubric import (
+    RUBRIC_MAX_ITERATIONS,
+    load_readonly_rubric,
+    record_rubric_evaluation,
 )
 from .harness import LabGuardMiddleware, LabPhaseMiddleware
 from .memory.prompts import MAIN_SYSTEM_PROMPT
@@ -135,23 +146,37 @@ async def create_main_agent(ctx: LabContext, user_token: str):
 
     configure_deepagents()
 
+    # rubric 只在配置启用且依赖可用时挂上。grader 不拿工具，最多评一次。
+    rubric = load_readonly_rubric()
+    middleware = [
+        LabPhaseMiddleware(),
+        LabGuardMiddleware(ctx, set(ALLOWED_READ_TOOLS)),  # 当前白名单工具，打进审计日志中
+        ModelCallLimitMiddleware(
+            run_limit=MAX_MODEL_CALLS,
+            exit_behavior="error",
+        ),
+        ToolCallLimitMiddleware(
+            run_limit=MAX_TOOL_CALLS,
+            exit_behavior="error",
+        ),
+    ]
+    
+    if rubric and RubricMiddleware is not None:
+        middleware.append(
+            RubricMiddleware(
+                model=get_rubric_llm(),
+                max_iterations=RUBRIC_MAX_ITERATIONS,
+                tools=[],
+                on_evaluation=record_rubric_evaluation,
+            )
+        )
+
     try:
         return create_deep_agent(
             model=get_llm(),
             tools=[],  # 主 Agent 不持有业务工具，只委派
             system_prompt=system_prompt,
-            middleware=[
-                LabPhaseMiddleware(),
-                LabGuardMiddleware(ctx, set(ALLOWED_READ_TOOLS)),   #当前白名单工具，打进审计日志中
-                ModelCallLimitMiddleware(
-                    run_limit=MAX_MODEL_CALLS,
-                    exit_behavior="error",
-                ),
-                ToolCallLimitMiddleware(
-                    run_limit=MAX_TOOL_CALLS,
-                    exit_behavior="error",
-                ),
-            ],
+            middleware=middleware,
             subagents=subagents,
             backend=StateBackend(),
             interrupt_on={},

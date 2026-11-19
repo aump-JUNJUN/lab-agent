@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     LLM_API_KEY: str
     LLM_MODEL: str
     LLM_BASE_URL: str
+    # 评分专用模型；未配置时回退到 LLM_MODEL
+    LAB_RUBRIC_MODEL: str | None = None
     # L0.4：关闭时 /api/ai/chat/stream 退回占位实现
     LAB_AGENT_ENABLED: bool = False
 

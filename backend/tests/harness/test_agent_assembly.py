@@ -355,3 +355,44 @@ def test_legacy_training_analyst_fail(monkeypatch):
     with pytest.raises(AgentUnavailable) as exc:
         _run(main_agent.create_main_agent(_student(), "tok"))
     assert "未授权子 Agent" in str(exc.value)
+
+
+class _FakeRubricMiddleware:
+    def __init__(self, *, model, max_iterations, tools, on_evaluation):
+        self.model = model
+        self.max_iterations = max_iterations
+        self.tools = list(tools or [])
+        self.on_evaluation = on_evaluation
+
+
+def _wire_assembly(monkeypatch, captured):
+    async def ok(_token):
+        return _tools(WIRED)
+
+    monkeypatch.setattr(main_agent, "load_mcp_tools", ok)
+    monkeypatch.setattr(main_agent, "create_deep_agent", _fake_create(captured))
+    monkeypatch.setattr(main_agent, "configure_deepagents", lambda: None)
+    monkeypatch.setattr(main_agent, "get_llm", _fake_llm)
+    monkeypatch.setattr(main_agent, "get_rubric_llm", lambda: SimpleNamespace(model_name="grader"))
+
+
+def test_rubric_middleware_mounted_when_enabled(monkeypatch):
+    captured = {}
+    _wire_assembly(monkeypatch, captured)
+    monkeypatch.setattr(main_agent, "load_readonly_rubric", lambda: "- criterion")
+    monkeypatch.setattr(main_agent, "RubricMiddleware", _FakeRubricMiddleware)
+    _run(main_agent.create_main_agent(_student(), "tok"))
+    mounted = [m for m in captured["middleware"] if isinstance(m, _FakeRubricMiddleware)]
+    assert len(mounted) == 1
+    assert mounted[0].max_iterations == 1
+    assert mounted[0].tools == []
+
+
+def test_rubric_middleware_absent_when_disabled(monkeypatch):
+    captured = {}
+    _wire_assembly(monkeypatch, captured)
+    monkeypatch.setattr(main_agent, "load_readonly_rubric", lambda: None)
+    monkeypatch.setattr(main_agent, "RubricMiddleware", _FakeRubricMiddleware)
+    _run(main_agent.create_main_agent(_student(), "tok"))
+    assert not any(isinstance(m, _FakeRubricMiddleware) for m in captured["middleware"])
+    assert len(main_agent.ALLOWED_READ_TOOLS) == 11

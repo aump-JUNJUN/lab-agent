@@ -162,6 +162,17 @@ def _chunk_text(chunk: Any) -> str:
     return _as_text(content)
 
 
+def _is_rubric_message(message: Any, metadata: dict | None = None) -> bool:
+    """评分消息不进前端。靠 lc_source 或节点名识别。"""
+    kwargs = getattr(message, "additional_kwargs", None) or {}
+    if isinstance(kwargs, dict) and kwargs.get("lc_source") == "rubric_grader":
+        return True
+    node = ""
+    if isinstance(metadata, dict):
+        node = str(metadata.get("langgraph_node") or "")
+    return "rubric" in node.lower()
+
+
 def _final_ai_text(output: Any) -> str:
     """从图结束时的 messages 里倒着找最后一条「无 tool_calls」的 AI 正文。
 
@@ -179,6 +190,8 @@ def _final_ai_text(output: Any) -> str:
         return ""
     for msg in reversed(list(messages)):
         if isinstance(msg, AIMessage) or getattr(msg, "type", None) == "ai":
+            if _is_rubric_message(msg):
+                continue
             # 跳过带 tool_calls 的中间 AI（那是「要调工具」不是最终回答）
             tool_calls = getattr(msg, "tool_calls", None)
             if tool_calls:
@@ -239,6 +252,7 @@ async def adapt_graph_stream(
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
     trace: TurnTrace | None = None,
+    rubric: str | None = None,
 ) -> AsyncIterator[dict]:
     """把 astream(messages+values) 映射成前端 SSE dict（不含 data: 前缀）。
 
@@ -290,6 +304,9 @@ async def adapt_graph_stream(
 
                 message, metadata = _split_message_chunk(chunk)
                 subgraph = namespace_is_subgraph(namespace)
+                # 评分草稿和反馈不进步骤条，也不进正文。
+                if _is_rubric_message(message, metadata):
+                    continue
 
                 # 正文只收主图。子图模型字（子助手自己的推理）不进 token。
                 if _is_ai_message(message):
@@ -374,7 +391,8 @@ async def adapt_graph_stream(
 
         # 正常走完：buffered 一次性吐正文；stream 若一帧都没推到，用 values 里记下的最终正文补一条。
         if token_mode == "buffered":
-            text = buffered_text or final_text
+            # 有 rubric 时优先最后一条最终回答，避免草稿和修订拼在一起。
+            text = (final_text or buffered_text) if rubric else (buffered_text or final_text)
             if text:
                 emitted_token = True
                 if trace is not None:
@@ -434,6 +452,7 @@ async def stream_agent_reply(
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
     trace: TurnTrace | None = None,
+    rubric: str | None = None,
 ) -> AsyncIterator[dict]:
     """给 ai.py 用的入口：一次 astream(messages+values) → 前端事件。
 
@@ -442,6 +461,9 @@ async def stream_agent_reply(
             yield f"data: {json.dumps(event)}\\n\\n"
     """
     inputs = {"messages": _to_lc_messages(messages)}
+    # 没有 rubric 时不写这个键，保持原来的流式行为。
+    if rubric:
+        inputs["rubric"] = rubric
     graph_stream = agent.astream(
         inputs,
         stream_mode=["messages", "values"],
@@ -454,5 +476,6 @@ async def stream_agent_reply(
         main_nodes=main_nodes,
         on_auth_expired=on_auth_expired,
         trace=trace,
+        rubric=rubric,
     ):
         yield item

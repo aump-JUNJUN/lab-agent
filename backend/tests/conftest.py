@@ -23,6 +23,7 @@ config.settings = SimpleNamespace(
     JWT_ALGORITHM="HS256",
     LLM_API_KEY="unused",
     LLM_MODEL="mock-model",
+    LAB_RUBRIC_MODEL="mock-rubric-model",
     LLM_BASE_URL="http://127.0.0.1/unused",
     LAB_AGENT_ENABLED=False,
 )

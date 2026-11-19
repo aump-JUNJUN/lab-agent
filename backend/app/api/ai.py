@@ -124,12 +124,18 @@ async def chat_stream(
         try:
             agent = await loader.get(ctx, token)
             yield _sse_line({"type": "status", "message": "正在思考…"})
+            from harness_engineering.agent.rubric import load_readonly_rubric
+
+            # 每请求读一次。配置坏了返回 None，问答照常，不把 rubric 文本写进 SSE。
+            rubric = load_readonly_rubric()
             async for event in stream_agent_reply(
                 agent,
                 data.messages,
                 thread_id=thread_id,
+                token_mode="buffered" if rubric else "stream",
                 on_auth_expired=lambda: loader.invalidate(ctx, token),
                 trace=trace,
+                rubric=rubric,
             ):
                 yield _sse_line(event)
                 

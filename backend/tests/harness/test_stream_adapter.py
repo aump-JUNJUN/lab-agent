@@ -375,6 +375,90 @@ def test_trace_write_failure_does_not_stop_sse():
     assert trace.record()["outcome"] == "success"
 
 
+def test_rubric_goes_into_inputs_and_absence_omits_key():
+    class FakeAgent:
+        def __init__(self):
+            self.inputs = None
+
+        async def astream(self, inputs, stream_mode=None, subgraphs=None):
+            self.inputs = inputs
+            yield (
+                (),
+                "messages",
+                (
+                    AIMessage(content="答"),
+                    {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+                ),
+            )
+
+    from app.schemas.ai import ChatMessage
+
+    agent = FakeAgent()
+
+    async def collect(target, **kwargs):
+        return [
+            event
+            async for event in sa.stream_agent_reply(
+                target,
+                [ChatMessage(role="user", content="爽约规则")],
+                thread_id="t",
+                **kwargs,
+            )
+        ]
+
+    out = _run(collect(agent, rubric="- criterion"))
+    assert agent.inputs["rubric"] == "- criterion"
+    assert out[-1]["type"] == "done"
+
+    bare = FakeAgent()
+    _run(collect(bare))
+    assert "rubric" not in bare.inputs
+
+
+def test_grader_text_not_streamed():
+    secret = AIMessage(
+        content="GRADER_SECRET",
+        additional_kwargs={"lc_source": "rubric_grader"},
+    )
+    items = [
+        _msg(secret, {"langgraph_node": "rubric", "langgraph_checkpoint_ns": ""}),
+        _msg(
+            AIMessage(content="最终回答"),
+            {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+        ),
+        _vals({"messages": [secret, AIMessage(content="最终回答")]}),
+    ]
+    out = _run(_collect(items, token_mode="buffered", rubric="- c"))
+    blob = json.dumps(out, ensure_ascii=False)
+    assert "GRADER_SECRET" not in blob
+    texts = [e.get("content") for e in out if e.get("type") == "token"]
+    assert texts == ["最终回答"]
+
+
+def test_buffered_rubric_prefers_final_answer():
+    items = [
+        _msg(
+            AIMessage(content="草稿"),
+            {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+        ),
+        _msg(
+            AIMessage(content="修订"),
+            {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+        ),
+        _vals(
+            {
+                "messages": [
+                    AIMessage(content="草稿"),
+                    AIMessage(content="修订"),
+                ]
+            }
+        ),
+    ]
+    out = _run(_collect(items, token_mode="buffered", rubric="- c"))
+    texts = [e.get("content") for e in out if e.get("type") == "token"]
+    assert texts == ["修订"]
+
+
 def test_cancelled_error_propagates():
     async def boom():
         raise asyncio.CancelledError()

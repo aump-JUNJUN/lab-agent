@@ -2,7 +2,9 @@
 # Install hint (Windows/aliyun mirror may need --trusted-host):
 #   pip install -r requirements-harness.txt --trusted-host mirrors.aliyun.com --trusted-host pypi.org --trusted-host files.pythonhosted.org
 
-deepagents>=0.6.0,<0.7
+# RubricMiddleware 从 0.6.5 起提供。建议锁 0.6.12，避免 beta API 变化。
+deepagents>=0.6.5,<0.7
+# deepagents==0.6.12
 langchain>=1.3.0,<2
 langchain-mcp-adapters>=0.3.0,<0.4
 fastmcp>=2.0.0,<3

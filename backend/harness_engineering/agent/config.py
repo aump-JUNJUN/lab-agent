@@ -66,6 +66,23 @@ def configure_deepagents() -> None:
     _profile_registered = True
 
 
+def get_rubric_llm() -> ChatOpenAI:
+    """评分模型：同一供应商，temperature=0、非流式。不影响主 Agent。"""
+    if not settings.LLM_API_KEY:
+        raise AgentUnavailable("LLM_UNCONFIGURED", "LLM 未配置，助手暂不可用")
+    # 优先用 LAB_RUBRIC_MODEL；没配时退回主对话模型，避免缺配置直接挂掉。
+    return ChatOpenAI(
+        model=settings.LAB_RUBRIC_MODEL or settings.LLM_MODEL,
+        base_url=settings.LLM_BASE_URL,
+        api_key=settings.LLM_API_KEY,
+        temperature=0,
+        max_tokens=512,
+        timeout=30,
+        max_retries=1,
+        streaming=False,
+    )
+
+
 def get_llm() -> ChatOpenAI:
     """从 app.settings 构造 ChatOpenAI；缺 key 则 AgentUnavailable。"""
     if not settings.LLM_API_KEY:
