@@ -31,6 +31,7 @@ from app.schemas.reservation import (
 )
 from app.services.reservation_status import next_action, status_text
 from app.services import (
+    idempotency_service,
     lab_schedule_service,
     no_show_service,
     reservation_rules,
@@ -344,7 +345,21 @@ def _recheck_create_under_lock(
         )
 
 
-def create_reservation(db: Session, current_user: User, data: ReservationCreateRequest):
+def create_result_payload(reservation: Reservation) -> dict:
+    return {
+        "id": reservation.id,
+        "status": int(reservation.status),
+        "status_text": status_text(reservation.status),
+    }
+
+
+def create_reservation(
+    db: Session,
+    current_user: User,
+    data: ReservationCreateRequest,
+    *,
+    idempotency_record_id: int | None = None,
+) -> Reservation:
     """创建预约记录。按基础字段、对象、开放时间、同人同时段、座位、台数、培训的顺序校验后再写入"""
     current_date = today_str()
     current_time = current_time_str()
@@ -498,6 +513,13 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
         for item in data.items
     ]
     db.add(reservation)
+    db.flush()
+
+    if idempotency_record_id is not None:
+        idempotency_service.mark_success(
+            db, idempotency_record_id, create_result_payload(reservation)
+        )
+
     db.commit()
     logger.info(
         "reservation created: id=%s user_id=%s lab_id=%s date=%s time=%s-%s",
@@ -508,6 +530,7 @@ def create_reservation(db: Session, current_user: User, data: ReservationCreateR
         data.start_time,
         data.end_time,
     )
+    return reservation
 
 
 def cancel_reservation(db: Session, current_user: User, reservation_id: int):
@@ -887,6 +910,7 @@ def run_reservation_scan_once():
         no_show,
         cost_ms,
     )
+    idempotency_service.cleanup_expired()
 
 
 async def run_reservation_scan():

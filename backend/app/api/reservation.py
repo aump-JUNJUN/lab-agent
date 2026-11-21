@@ -1,7 +1,13 @@
-from fastapi import APIRouter, Depends, Query
+import logging
+import time
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
+from app.common.exceptions import BusinessException
 from app.common.response import Response
+from app.config import settings
 from app.database import get_db
 from app.dependencies.auth import get_current_admin, get_current_user
 from app.models.user import User
@@ -11,7 +17,14 @@ from app.schemas.reservation import (
     ReservationCreateRequest,
     VoidNoShowRequest,
 )
-from app.services import availability_service, no_show_service, reservation_service
+from app.services import (
+    availability_service,
+    idempotency_service,
+    no_show_service,
+    reservation_service,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/reservation", tags=["预约相关接口"])
 
@@ -105,10 +118,63 @@ def create_reservation(
     data: ReservationCreateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+
+    # 这个参数的类型是字符串或空，额外声明它从名为 Idempotency-Key 的请求头来。= None 是真正的默认值。
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
-    """提交一条预约。登录用户可调用"""
-    reservation_service.create_reservation(db, current_user, data)
-    return Response.success()
+    """
+    提交一条预约。登录用户可调用。带 Idempotency-Key 时同一次确认只写一张。
+    
+    流程就是你说的这三步：先查账本这张入门表，放行之后才走预约那套业务，业务做完再把结果写回账本。
+
+    整段过程在数据库里是三笔提交，所以不是一个数据库事务。要保住的原子性落在放行之后的那一笔上：
+
+    预约插进去、账本改成 success，在同一次 commit 里。要么两样都留下，要么两样都没有。
+    业务没写成，这次预约上的改动先回滚，账本再改成 failed。预约表里不留这张单，账本记的是「这次没写成，同一把钥匙还可以再试」。
+    
+    这套幂等是做在原来的创建预约接口上的，不是做在 Agent 里面。任何调用 POST /api/reservation 的一方，只要带上 Idempotency-Key，都会走同一张账本。Agent 的创建工具只是第一个打算带这把钥匙的调用方。
+    """
+    raw_key = (idempotency_key or "").strip()
+
+    if not raw_key or not settings.LAB_AGENT_IDEMPOTENCY_ENABLED:
+        reservation = reservation_service.create_reservation(db, current_user, data)
+        return Response.success(data=reservation_service.create_result_payload(reservation))
+
+    started = time.perf_counter()
+    key = idempotency_service.normalize_key(raw_key)
+    request_hash = idempotency_service.build_request_hash(data)
+    record = idempotency_service.begin(
+        db,
+        user_id=current_user.id,
+        key=key,
+        operation=idempotency_service.OP_CREATE,
+        request_hash=request_hash,
+    )
+
+    if record.replay is not None:
+        logger.info(
+            "idempotency replay: record_id=%s user_id=%s elapsed_ms=%.0f",
+            record.record_id,
+            current_user.id,
+            (time.perf_counter() - started) * 1000,
+        )
+        return Response.success(data=record.replay)
+
+    try:
+        reservation = reservation_service.create_reservation(
+            db,
+            current_user,
+            data,
+            idempotency_record_id=record.record_id,
+        )
+    except BusinessException as exc:
+        idempotency_service.mark_failed(db, record.record_id, exc)
+        raise
+    except Exception:
+        idempotency_service.mark_failed(db, record.record_id)
+        raise
+
+    return Response.success(data=reservation_service.create_result_payload(reservation))
 
 
 @router.put("/{reservation_id}/cancel")

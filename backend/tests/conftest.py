@@ -26,6 +26,9 @@ config.settings = SimpleNamespace(
     LAB_RUBRIC_MODEL="mock-rubric-model",
     LLM_BASE_URL="http://127.0.0.1/unused",
     LAB_AGENT_ENABLED=False,
+    LAB_AGENT_IDEMPOTENCY_ENABLED=True,
+    LAB_AGENT_IDEMPOTENCY_RETAIN_HOURS=24,
+    LAB_AGENT_IDEMPOTENCY_PROCESSING_STALE_SECONDS=300,
 )
 sys.modules["app.config"] = config
 
@@ -54,6 +57,7 @@ from app.models.equipment import Equipment
 from app.models.lab import Lab
 from app.models.lab_schedule import LabClosure, LabOpenSchedule
 from app.models.training import TrainingRecord
+from app.models.request_idempotency import RequestIdempotency
 from app.models.user import User
 from app.schemas.reservation import ReservationCreateRequest
 

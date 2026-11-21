@@ -18,6 +18,7 @@ from app.models import (  # noqa: F401
     equipment,
     lab,
     lab_schedule,
+    request_idempotency,
     reservation,
     training,
     user,
