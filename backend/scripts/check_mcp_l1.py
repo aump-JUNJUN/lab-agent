@@ -23,7 +23,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 
 MCP_SSE_URL = os.getenv("LAB_MCP_SSE_URL", "http://127.0.0.1:9100/sse")
 
-EXPECTED = {
+EXPECTED_READ = {
     "lab_list",
     "lab_get_today",
     "training_list_mine",
@@ -36,17 +36,12 @@ EXPECTED = {
     "reservation_no_show_status",
     "search_lab_docs",
 }
-
-WRITE_PREFIXES = (
-    "create_",
-    "update_",
-    "delete_",
-    "cancel_",
-    "check_in",
-    "check_out",
-    "audit_",
-    "void_",
-)
+EXPECTED_WRITE = {
+    "reservation_create",
+    "reservation_cancel",
+    "reservation_check_in",
+    "reservation_check_out",
+}
 
 IDENTITY_FIELDS = {"user_id", "username", "owner_id", "role"}
 
@@ -115,16 +110,21 @@ async def main() -> int:
     tools = await _tools({"Authorization": f"Bearer {token}"})
     names = {tool.name for tool in tools}
     print("TOOLS", sorted(names))
-    if names != EXPECTED:
-        return _fail(f"tool set mismatch missing={sorted(EXPECTED - names)} extra={sorted(names - EXPECTED)}")
+    missing = EXPECTED_READ - names
+    extra = names - (EXPECTED_READ | EXPECTED_WRITE)
+    if missing or extra:
+        return _fail(
+            f"tool set mismatch missing={sorted(missing)} extra={sorted(extra)}"
+        )
+    unexpected_write = (names - EXPECTED_READ) - EXPECTED_WRITE
+    if unexpected_write:
+        return _fail(f"unexpected write tools: {sorted(unexpected_write)}")
 
     for tool in tools:
         fields = _schema_fields(tool)
         leaked = sorted(fields & IDENTITY_FIELDS)
         if leaked:
             return _fail(f"{tool.name} schema contains {leaked}")
-        if any(tool.name.startswith(prefix) for prefix in WRITE_PREFIXES):
-            return _fail(f"write tool registered: {tool.name}")
 
     by_name = _tool_map(tools)
 

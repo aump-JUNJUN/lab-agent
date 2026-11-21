@@ -98,7 +98,7 @@ def test_missing_private_tool_fail(monkeypatch):
 
 def test_unknown_tool_fail(monkeypatch):
     async def with_write(_token):
-        return _tools(WIRED + ["reservation_create"])
+        return _tools(WIRED + ["reservation_update"])
 
     monkeypatch.setattr(main_agent, "load_mcp_tools", with_write)
     with pytest.raises(AgentUnavailable) as exc:
@@ -239,7 +239,8 @@ def test_all_known_tools_wired(monkeypatch):
     assert len(main_agent.PUBLIC_READ_TOOLS) == 8
     assert len(main_agent.ALLOWED_READ_TOOLS) == 11
     assert main_agent.DEFERRED_READ_TOOLS == set()
-    assert len(main_agent.KNOWN_MCP_TOOLS) == 11
+    assert len(main_agent.KNOWN_MCP_TOOLS) == 15
+    assert main_agent.WRITE_TOOLS.isdisjoint(main_agent.ALLOWED_READ_TOOLS)
     by_name = {s["name"]: s for s in captured["subagents"]}
     assert [t.name for t in by_name["lab-analyst"]["tools"]] == LAB_ANALYST_TOOLS
     assert [t.name for t in by_name["personal-analyst"]["tools"]] == PERSONAL_TOOLS
@@ -247,6 +248,29 @@ def test_all_known_tools_wired(monkeypatch):
     assert "search_lab_docs" not in {
         t.name for t in by_name["personal-analyst"]["tools"]
     }
+
+
+def test_write_tools_known_but_not_mounted(monkeypatch):
+    """MCP 多出 4 个写工具时装配成功，子 Agent 仍只有 11 个只读。"""
+
+    async def with_writes(_token):
+        return _tools(WIRED + sorted(main_agent.WRITE_TOOLS))
+
+    captured = {}
+    monkeypatch.setattr(main_agent, "load_mcp_tools", with_writes)
+    monkeypatch.setattr(main_agent, "create_deep_agent", _fake_create(captured))
+    monkeypatch.setattr(main_agent, "configure_deepagents", lambda: None)
+    monkeypatch.setattr(main_agent, "get_llm", _fake_llm)
+
+    _run(main_agent.create_main_agent(_student(), "tok"))
+
+    mounted = {
+        tool.name
+        for sub in captured["subagents"]
+        for tool in sub["tools"]
+    }
+    assert mounted.isdisjoint(main_agent.WRITE_TOOLS)
+    assert mounted == set(WIRED)
 
 
 def test_yaml_missing_wired_tool_fail(monkeypatch):

@@ -77,6 +77,10 @@ async def main() -> int:
         "reservation_list_mine",
         "reservation_no_show_status",
         "search_lab_docs",
+        "reservation_create",
+        "reservation_cancel",
+        "reservation_check_in",
+        "reservation_check_out",
     }
     missing = sorted(required_public - set(names))
     extra = sorted(set(names) - allowed)

@@ -16,6 +16,7 @@ from harness_engineering.agent.main_agent import (
     KNOWN_MCP_TOOLS,
     PRIVATE_READ_TOOLS,
     PUBLIC_READ_TOOLS,
+    WRITE_TOOLS,
 )
 from harness_engineering.agent.schema import LabContext
 
@@ -55,10 +56,17 @@ def test_allowed_tools_are_read_only():
     }
     assert ALLOWED_READ_TOOLS == PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
     assert len(ALLOWED_READ_TOOLS) == 11
-    assert len(KNOWN_MCP_TOOLS) == 11
+    assert len(KNOWN_MCP_TOOLS) == 15
     assert DEFERRED_READ_TOOLS == set()
-    assert KNOWN_MCP_TOOLS - ALLOWED_READ_TOOLS == DEFERRED_READ_TOOLS
+    assert WRITE_TOOLS == {
+        "reservation_create",
+        "reservation_cancel",
+        "reservation_check_in",
+        "reservation_check_out",
+    }
+    assert KNOWN_MCP_TOOLS - ALLOWED_READ_TOOLS == WRITE_TOOLS
     assert not (ALLOWED_READ_TOOLS & write_like)
+    assert ALLOWED_READ_TOOLS.isdisjoint(WRITE_TOOLS)
 
 
 def test_create_main_agent_checkpointer_none(monkeypatch):

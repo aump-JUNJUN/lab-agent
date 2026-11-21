@@ -67,8 +67,17 @@ PRIVATE_READ_TOOLS = frozenset(
 ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
 # L1.4 不再延后工具。留空集合，避免测试和导入对这个名字报错。
 DEFERRED_READ_TOOLS = frozenset()
-# MCP 已知全集：11 个。这之外的名字一律 fail closed。
-KNOWN_MCP_TOOLS = ALLOWED_READ_TOOLS | DEFERRED_READ_TOOLS
+# L2.2 写工具已在 MCP 注册，但 L2.4 之前不挂到任何子 Agent。
+WRITE_TOOLS = frozenset(
+    {
+        "reservation_create",
+        "reservation_cancel",
+        "reservation_check_in",
+        "reservation_check_out",
+    }
+)
+# MCP 已知全集：11 个只读 + 4 个写。这之外的名字一律 fail closed。
+KNOWN_MCP_TOOLS = ALLOWED_READ_TOOLS | DEFERRED_READ_TOOLS | WRITE_TOOLS
 
 # 子 Agent 必须精确持有的工具集。旧的 training-analyst 若还在，会算未授权子 Agent。
 _EXPECTED_SUBAGENT_TOOLS = {
@@ -114,7 +123,7 @@ async def create_main_agent(ctx: LabContext, user_token: str):
 
     names = {tool.name for tool in mcp_tools}
 
-    # 已接线的 11 个必须齐。已知集合之外的工具不能进模型视野。
+    # 已接线的 11 个只读必须齐。已知集合之外的工具不能进模型视野。写工具在已知集合里，但不挂载。
     missing = ALLOWED_READ_TOOLS - names
     extra = names - KNOWN_MCP_TOOLS
     if missing:

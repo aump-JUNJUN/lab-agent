@@ -250,3 +250,112 @@ def test_api_post_does_not_log_token_or_body(monkeypatch, caplog):
     assert "super-secret-token" not in text
     assert "secret-query" not in text
     _run(client.aclose())
+
+
+def _client(handler, monkeypatch):
+    client = httpx.AsyncClient(
+        base_url="http://test",
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+    monkeypatch.setattr(http_base, "_client", client)
+    return client
+
+
+def test_api_put_success_returns_data(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.url.path == "/api/reservation/9/cancel"
+        return httpx.Response(200, json={"code": 200, "message": "ok", "data": None})
+
+    client = _client(handler, monkeypatch)
+    data = _run(
+        http_base.api_put("/api/reservation/9/cancel", None, auth="Bearer tok")
+    )
+    assert data is None
+    _run(client.aclose())
+
+
+def test_api_post_write_timeout_is_unknown(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.TimeoutException("slow")
+
+    client = _client(handler, monkeypatch)
+    with pytest.raises(ToolError) as exc:
+        _run(http_base.api_post("/api/reservation", {"lab_id": 1}, auth="Bearer tok", write=True))
+    assert json.loads(str(exc.value))["error_code"] == "WRITE_RESULT_UNKNOWN"
+    _run(client.aclose())
+
+
+def test_api_put_5xx_is_unknown(monkeypatch):
+    client = _client(lambda request: httpx.Response(503, text="down"), monkeypatch)
+    with pytest.raises(ToolError) as exc:
+        _run(http_base.api_put("/api/reservation/1/check-in", None, auth="Bearer tok"))
+    assert json.loads(str(exc.value))["error_code"] == "WRITE_RESULT_UNKNOWN"
+    _run(client.aclose())
+
+
+def test_api_post_read_timeout_stays_unavailable(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.TimeoutException("slow")
+
+    client = _client(handler, monkeypatch)
+    with pytest.raises(ToolError) as exc:
+        _run(http_base.api_post("/api/ai/kb/search", {"query": "x"}, auth="Bearer tok"))
+    assert json.loads(str(exc.value))["error_code"] == "UPSTREAM_UNAVAILABLE"
+    _run(client.aclose())
+
+
+def test_api_put_401(monkeypatch):
+    client = _client(lambda request: httpx.Response(401, text="no"), monkeypatch)
+    with pytest.raises(ToolError) as exc:
+        _run(http_base.api_put("/api/reservation/1/cancel", None, auth="Bearer bad"))
+    assert json.loads(str(exc.value))["error_code"] == "AUTH_EXPIRED"
+    _run(client.aclose())
+
+
+def test_api_put_bad_json_is_unknown(monkeypatch):
+    client = _client(lambda request: httpx.Response(200, content=b"not-json"), monkeypatch)
+    with pytest.raises(ToolError) as exc:
+        _run(http_base.api_put("/api/reservation/1/cancel", None, auth="Bearer tok"))
+    assert json.loads(str(exc.value))["error_code"] == "WRITE_RESULT_UNKNOWN"
+    _run(client.aclose())
+
+
+def test_api_put_4xx_keeps_message(monkeypatch):
+    client = _client(
+        lambda request: httpx.Response(
+            409,
+            json={
+                "code": 409,
+                "message": "当前状态不能取消",
+                "data": {"reason_code": "INVALID_STATUS"},
+            },
+        ),
+        monkeypatch,
+    )
+    with pytest.raises(ToolError) as exc:
+        _run(http_base.api_put("/api/reservation/1/cancel", None, auth="Bearer tok"))
+    payload = json.loads(str(exc.value))
+    assert payload["error_code"] == "BUSINESS_ERROR"
+    assert payload["message"] == "当前状态不能取消"
+    assert payload["reason_code"] == "INVALID_STATUS"
+    _run(client.aclose())
+
+
+def test_api_put_does_not_log_token_or_body(monkeypatch, caplog):
+    client = _client(
+        lambda request: httpx.Response(200, json={"code": 200, "message": "ok", "data": None}),
+        monkeypatch,
+    )
+    with caplog.at_level("INFO"):
+        _run(
+            http_base.api_put(
+                "/api/reservation/1/check-out",
+                {"usage_note": "secret-note"},
+                auth="Bearer super-secret-token",
+            )
+        )
+    assert "super-secret-token" not in caplog.text
+    assert "secret-note" not in caplog.text
+    _run(client.aclose())
