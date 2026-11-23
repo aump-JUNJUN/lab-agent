@@ -107,6 +107,28 @@ async def chat_stream(
     )
     request_id = uuid4().hex
     thread_id = data.thread_id or uuid4().hex
+    # 内部 key 只进图的 config。trace 和 done 继续用上面的公开 id。
+    checkpoint_key = None
+    if settings.checkpointer_enabled:
+        from harness_engineering.api_view.checkpointer import checkpoint_key_for
+
+        try:
+            checkpoint_key = checkpoint_key_for(current_user.id, thread_id)
+        except ValueError:
+            async def _bad_thread():
+                yield _sse_line(
+                    {"type": "error", "error_code": "INVALID_THREAD_ID"}
+                )
+
+            return StreamingResponse(
+                _bad_thread(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
 
     from harness_engineering.api_view.trace_recorder import TurnTrace, get_trace_writer
 
@@ -132,6 +154,7 @@ async def chat_stream(
                 agent,
                 data.messages,
                 thread_id=thread_id,
+                checkpoint_key=checkpoint_key,
                 token_mode="buffered" if rubric else "stream",
                 on_auth_expired=lambda: loader.invalidate(ctx, token),
                 trace=trace,

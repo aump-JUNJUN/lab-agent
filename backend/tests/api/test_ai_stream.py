@@ -283,19 +283,17 @@ def test_enabled_success_event_order(db, monkeypatch):
     token = _login(client)
 
     class FakeAgent:
-        async def astream_events(self, inputs, version="v2"):
+        async def astream(self, inputs, **kwargs):
             from langchain_core.messages import AIMessage
 
-            yield {
-                "event": "on_chat_model_stream",
-                "name": "model",
-                "run_id": "1",
-                "data": {"chunk": AIMessage(content="实验室A")},
-                "metadata": {
-                    "langgraph_checkpoint_ns": "",
-                    "langgraph_node": "model",
-                },
-            }
+            yield (
+                (),
+                "messages",
+                (
+                    AIMessage(content="实验室A"),
+                    {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+                ),
+            )
 
     class FakeLoader:
         async def get(self, ctx, token):
@@ -338,16 +336,17 @@ def test_enabled_writes_one_trace_line(db, monkeypatch, tmp_path):
     token = _login(client)
 
     class FakeAgent:
-        async def astream_events(self, inputs, version="v2"):
+        async def astream(self, inputs, **kwargs):
             from langchain_core.messages import AIMessage
 
-            yield {
-                "event": "on_chat_model_stream",
-                "name": "model",
-                "run_id": "1",
-                "data": {"chunk": AIMessage(content="实验室A")},
-                "metadata": {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
-            }
+            yield (
+                (),
+                "messages",
+                (
+                    AIMessage(content="实验室A"),
+                    {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+                ),
+            )
 
     class FakeLoader:
         async def get(self, ctx, token):
@@ -402,16 +401,17 @@ def _patch_loader(monkeypatch, loader):
 
 
 class _OkAgent:
-    async def astream_events(self, inputs, version="v2"):
+    async def astream(self, inputs, **kwargs):
         from langchain_core.messages import AIMessage
 
-        yield {
-            "event": "on_chat_model_stream",
-            "name": "model",
-            "run_id": "1",
-            "data": {"chunk": AIMessage(content="实验室A")},
-            "metadata": {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
-        }
+        yield (
+            (),
+            "messages",
+            (
+                AIMessage(content="实验室A"),
+                {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+            ),
+        )
 
 
 class _OkLoader:
@@ -516,7 +516,7 @@ def test_runtime_error_writes_error_trace(db, monkeypatch, tmp_path, caplog):
     token = _login(client)
 
     class BoomAgent:
-        async def astream_events(self, inputs, version="v2"):
+        async def astream(self, inputs, **kwargs):
             raise RuntimeError("boom")
             yield  # pragma: no cover
 
@@ -709,4 +709,98 @@ def test_enabled_rubric_adds_no_event_type(db, monkeypatch):
     assert "GRADER_SECRET" not in body
     texts = [e.get("content") for e in events if e.get("type") == "token"]
     assert texts == ["实验室A"]
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_thread_id_roundtrip_and_invalid(db, monkeypatch):
+    """不带 id 时回传新 id；合法 id 原样回传；非法 id 在进 SSE 之前 422。"""
+    settings.LAB_AGENT_ENABLED = True
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    _patch_loader(monkeypatch, _OkLoader())
+
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+    ) as res:
+        events = _parse_sse("".join(res.iter_text()))
+    assert events[-1]["type"] == "done"
+    assert events[-1]["thread_id"]
+
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "messages": [{"role": "user", "content": "有哪些实验室"}],
+            "thread_id": "public-tid",
+        },
+    ) as res:
+        events = _parse_sse("".join(res.iter_text()))
+    assert events[-1]["thread_id"] == "public-tid"
+
+    res = client.post(
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "messages": [{"role": "user", "content": "有哪些实验室"}],
+            "thread_id": "bad id",
+        },
+    )
+    assert res.status_code == 422
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_checkpointer_unavailable_has_no_done(db, monkeypatch):
+    settings.LAB_AGENT_ENABLED = True
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+
+    from harness_engineering.api_view.checkpointer import CheckpointUnavailable
+
+    class Broken:
+        async def get(self, ctx, token):
+            raise CheckpointUnavailable("会话存储不可用")
+
+        def invalidate(self, ctx, token):
+            return None
+
+    _patch_loader(monkeypatch, Broken())
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+    ) as res:
+        events = _parse_sse("".join(res.iter_text()))
+    assert any(e.get("error_code") == "CHECKPOINTER_UNAVAILABLE" for e in events)
+    assert not any(e.get("type") == "done" for e in events)
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_trace_keeps_public_thread_id(db, monkeypatch, tmp_path):
+    settings.LAB_AGENT_ENABLED = True
+    _enable_trace(monkeypatch, tmp_path)
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    _patch_loader(monkeypatch, _OkLoader())
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "messages": [{"role": "user", "content": "有哪些实验室"}],
+            "thread_id": "public-tid",
+        },
+    ) as res:
+        events = _parse_sse("".join(res.iter_text()))
+    rec = json.loads(_trace_lines(tmp_path)[0])
+    assert rec["thread_id"] == "public-tid"
+    assert ":" not in rec["thread_id"]
+    assert events[-1]["thread_id"] == "public-tid"
     settings.LAB_AGENT_ENABLED = False

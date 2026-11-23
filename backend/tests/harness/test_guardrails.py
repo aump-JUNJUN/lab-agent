@@ -170,21 +170,20 @@ def test_thread_id_echo_only_no_history_restore(db, monkeypatch):
     settings.LAB_AGENT_ENABLED = True
 
     class FakeAgent:
-        async def astream_events(self, inputs, version="v2"):
-            # 本轮只应看到请求体里的 messages，没有历史恢复注入
+        async def astream(self, inputs, **kwargs):
+            # 关闭存档时只应看到请求体里的 messages，没有历史恢复注入。
             msgs = inputs.get("messages") or []
             assert len(msgs) == 1
             assert getattr(msgs[0], "content", None) == "本轮问题"
-            yield {
-                "event": "on_chat_model_stream",
-                "name": "model",
-                "run_id": "r1",
-                "data": {"chunk": AIMessage(content="ok")},
-                "metadata": {
-                    "langgraph_checkpoint_ns": "",
-                    "langgraph_node": "model",
-                },
-            }
+            assert "config" not in kwargs
+            yield (
+                (),
+                "messages",
+                (
+                    AIMessage(content="ok"),
+                    {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+                ),
+            )
 
     class FakeLoader:
         async def get(self, ctx, token):

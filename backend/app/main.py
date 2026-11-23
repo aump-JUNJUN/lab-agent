@@ -51,6 +51,27 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(kb_service.warmup)
     except Exception:
         logger.exception("kb warmup failed, continue startup")
+
+
+    """
+    1. 完美卡准生命周期节点
+    lifespan 函数内部的代码，只有在 Uvicorn 启动、事件循环已经完全跑起来之后才会被执行。
+    此时执行 from ... import init_checkpointer：
+    不仅避开了循环依赖。
+    而且保证了 checkpointer.py 被加载时，底层的异步环境已经绝对安全。
+    2. 模块级单例的“按需实例化”
+    正如我们之前讨论的，checkpointer.py 内部维护着 _saver 这个全局单例。
+    局部导入确保了：只有当 FastAPI 真正启动，准备迎接流量时，才会去加载这个模块并触发 init_checkpointer() 建立 SQLite 连接。如果在导入阶段就建连，连接可能会因为长时间闲置而被操作系统回收。
+    """
+    
+    from harness_engineering.api_view.checkpointer import (
+        close_checkpointer,
+        init_checkpointer,
+    )
+
+    # 失败只记在模块里。业务 API 照常起来，AI 入口在取 saver 时再 fail closed。
+    await init_checkpointer()
+
     # 启动项目开启异步的扫描任务
     task = asyncio.create_task(reservation_service.run_reservation_scan())
     try:  #仅仅是上了一层保护壳的内容呀，真正要做的事情是在finally中完成的
@@ -60,6 +81,7 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(
             task, return_exceptions=True
         )  # 取消任务不再把 CanceledError 抛给 lifespan
+        await close_checkpointer()
 
 
 app = FastAPI(lifespan=lifespan)

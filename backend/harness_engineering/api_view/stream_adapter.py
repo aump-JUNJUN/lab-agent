@@ -12,6 +12,18 @@
 
 本文件不造 Agent、不连 MCP；只做事件形状转换 + 致命错误终止。
 
+
+第一层（构建）：造机器（定义 State、节点、工具、挂载 Checkpointer）。
+第二层（运行）：开机器（astream 产出原始 chunk）。
+翻译官（防腐层）：把机器的“方言”翻译成“普通话”（adapt_graph_stream）。
+第三层（接口）：把“普通话”包装成“快递包裹”（ai.py 包装成 SSE）。
+第四层（前端）：拆包裹，展示给用户。
+
+进程
+├── saver（1）← 所有 Agent 编译时塞同一个
+└── AgentLoader（1）
+      └── Agent A / B / C …（按 user+day+token 缓存）
+            └── 跑的时候用 config.thread_id 指向不同存档
 """
 
 from __future__ import annotations
@@ -22,6 +34,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -31,6 +44,7 @@ from harness_engineering.api_view.harness_frames import (
     HarnessCursor,
     frames_from_values,
     namespace_is_subgraph,
+    todos_signature,
     unpack_stream_item,
 )
 from harness_engineering.api_view.trace_recorder import TurnTrace
@@ -173,10 +187,11 @@ def _is_rubric_message(message: Any, metadata: dict | None = None) -> bool:
     return "rubric" in node.lower()
 
 
-def _final_ai_text(output: Any) -> str:
+def _final_ai_text(output: Any, *, start: int = 0) -> str:
     """从图结束时的 messages 里倒着找最后一条「无 tool_calls」的 AI 正文。
 
     用于 stream 模式漏字时的补发，或 buffered 模式的落袋文本。
+    start 是上一轮已经存在的消息条数。只在它后面找，避免把旧回答当本轮兜底。
     """
     messages = None
     if isinstance(output, dict):
@@ -188,7 +203,7 @@ def _final_ai_text(output: Any) -> str:
             messages = None
     if not messages:
         return ""
-    for msg in reversed(list(messages)):
+    for msg in reversed(list(messages)[start:]):
         if isinstance(msg, AIMessage) or getattr(msg, "type", None) == "ai":
             if _is_rubric_message(msg):
                 continue
@@ -244,10 +259,45 @@ def _is_ai_message(message: Any) -> bool:
     return isinstance(message, AIMessage) or getattr(message, "type", None) == "ai"
 
 
+@dataclass(frozen=True)
+class _Baseline:
+    """本轮开始前 checkpoint 里已经有的状态。空基线等价于 L1。"""
+
+    exists: bool = False
+    message_count: int = 0
+    phase: str | None = None
+    todos: tuple[dict, ...] = ()
+
+
+async def _load_baseline(agent: Any, config: dict) -> _Baseline:
+    """读合并后的图状态。失败不退回全量输入，避免把「没读到」当成「没有历史」。"""
+    from harness_engineering.api_view.checkpointer import CheckpointUnavailable
+
+    try:
+        snapshot = await agent.aget_state(config)
+    except Exception as exc:
+        raise CheckpointUnavailable("读取会话状态失败") from exc
+
+    values = getattr(snapshot, "values", None) or {}
+    if not isinstance(values, dict) or not values:
+        return _Baseline()
+
+    messages = values.get("messages") or []
+    phase = values.get("phase")
+    todos = values.get("todos")
+    return _Baseline(
+        exists=True,
+        message_count=len(messages),
+        phase=phase if isinstance(phase, str) else None,
+        todos=tuple(todos) if isinstance(todos, list) else (),
+    )
+
+
 async def adapt_graph_stream(
     stream: AsyncIterator[Any],
     *,
     thread_id: str,
+    baseline: _Baseline | None = None,
     token_mode: Literal["stream", "buffered"] = "stream",
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
@@ -276,7 +326,12 @@ async def adapt_graph_stream(
     trace 是 ai.py 传来的同一个 TurnTrace。tool_start / tool_end / mark_token / finish
     都写在这一份上，最后 _flush_trace 落盘。trace 为 None 时跳过记账，SSE 照常推。
     """
-    cursor = HarnessCursor()
+    base = baseline or _Baseline()
+    # 用上一轮的 phase / todos 播种。values 流会先带出旧状态，游标相同就不重发。
+    cursor = HarnessCursor(
+        last_phase=base.phase,
+        last_todos_sig=todos_signature(base.todos),
+    )
     emitted_token = False  # 本轮有没有推过正文；没有则最后要补发或报 EMPTY_ANSWER
     buffered_text = ""
     final_text = ""
@@ -292,7 +347,7 @@ async def adapt_graph_stream(
                     if namespace_is_subgraph(namespace):
                         continue
                     if isinstance(chunk, dict):
-                        text = _final_ai_text(chunk)
+                        text = _final_ai_text(chunk, start=base.message_count)
                         if text:
                             final_text = text
                     for frame in frames_from_values(chunk, cursor):
@@ -455,6 +510,7 @@ async def stream_agent_reply(
     messages: list[ChatMessage],
     *,
     thread_id: str,
+    checkpoint_key: str | None = None,
     token_mode: Literal["stream", "buffered"] = "stream",
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
@@ -466,19 +522,40 @@ async def stream_agent_reply(
     ai.py 侧再：
         async for event in stream_agent_reply(...):
             yield f"data: {json.dumps(event)}\\n\\n"
+
+    checkpoint_key 是内部 key。没有它就不传 config，LangGraph 不持久化，输入仍是全量消息。
     """
-    inputs = {"messages": _to_lc_messages(messages)}
+    config = (
+        {"configurable": {"thread_id": checkpoint_key}}
+        if checkpoint_key
+        else None
+    )
+    baseline = (
+        await _load_baseline(agent, config)
+        if checkpoint_key and config is not None
+        else _Baseline()
+    )
+    # 有历史只追加最后一条，避免全量消息在 checkpoint 后面再贴一遍。
+    # 没有历史仍发全量：旧前端不回传 thread_id，每轮都是新 thread。
+    # checkpointer 开着只是「有机会去读 baseline」；exists 才表示「历史上真有东西，别再整包贴一遍」
+    # 例如：thread 的第一轮（checkpoint 里还没有 values）→ exists=False → input_messages = messages，整包喂进去。
+    input_messages = messages[-1:] if baseline.exists else messages
+    inputs = {"messages": _to_lc_messages(input_messages)}
     # 没有 rubric 时不写这个键，保持原来的流式行为。
     if rubric:
         inputs["rubric"] = rubric
-    graph_stream = agent.astream(
-        inputs,
-        stream_mode=["messages", "values"],
-        subgraphs=True,
-    )
+    astream_kwargs: dict[str, Any] = {
+        "stream_mode": ["messages", "values"],
+        "subgraphs": True,
+    }
+    # 不传 config=None：L1 的假 Agent 只接受原来的参数。
+    if config is not None:
+        astream_kwargs["config"] = config
+    graph_stream = agent.astream(inputs, **astream_kwargs)  #这仅仅是一种输出方式内容
     async for item in adapt_graph_stream(
         graph_stream,
         thread_id=thread_id,
+        baseline=baseline,
         token_mode=token_mode,
         main_nodes=main_nodes,
         on_auth_expired=on_auth_expired,
@@ -486,3 +563,8 @@ async def stream_agent_reply(
         rubric=rubric,
     ):
         yield item
+
+
+
+
+    

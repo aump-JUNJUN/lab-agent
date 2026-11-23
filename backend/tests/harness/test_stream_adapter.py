@@ -459,6 +459,210 @@ def test_buffered_rubric_prefers_final_answer():
     assert texts == ["修订"]
 
 
+def test_no_checkpoint_key_keeps_full_input():
+    """S1：没开存档时不传 config，消息仍是全量。"""
+    from app.schemas.ai import ChatMessage
+
+    class Fake:
+        def __init__(self):
+            self.inputs = None
+            self.kwargs = None
+
+        async def astream(self, inputs, **kwargs):
+            self.inputs = inputs
+            self.kwargs = kwargs
+            yield (
+                (),
+                "messages",
+                (AIMessage(content="答"), {"langgraph_checkpoint_ns": ""}),
+            )
+
+    agent = Fake()
+    messages = [
+        ChatMessage(role="user", content="第一句"),
+        ChatMessage(role="assistant", content="上一轮"),
+        ChatMessage(role="user", content="这一句"),
+    ]
+
+    async def collect():
+        return [
+            event
+            async for event in sa.stream_agent_reply(
+                agent, messages, thread_id="public-id"
+            )
+        ]
+
+    out = _run(collect())
+    assert "config" not in agent.kwargs
+    assert len(agent.inputs["messages"]) == 3
+    assert out[-1] == {"type": "done", "thread_id": "public-id"}
+
+
+def test_empty_checkpoint_still_sends_full_history():
+    """S2/S4：key 已有但还没有存档，首轮多条历史整段灌进去。"""
+    from types import SimpleNamespace
+
+    from app.schemas.ai import ChatMessage
+
+    class Fake:
+        def __init__(self):
+            self.inputs = None
+            self.config = None
+
+        async def aget_state(self, config):
+            self.config = config
+            return SimpleNamespace(values={})
+
+        async def astream(self, inputs, **kwargs):
+            self.inputs = inputs
+            yield (
+                (),
+                "messages",
+                (AIMessage(content="答"), {"langgraph_checkpoint_ns": ""}),
+            )
+
+    agent = Fake()
+    messages = [
+        ChatMessage(role="user", content="历史"),
+        ChatMessage(role="assistant", content="回答"),
+        ChatMessage(role="user", content="新的"),
+    ]
+
+    async def collect():
+        return [
+            event
+            async for event in sa.stream_agent_reply(
+                agent,
+                messages,
+                thread_id="public-id",
+                checkpoint_key="7:public-id",
+            )
+        ]
+
+    out = _run(collect())
+    assert agent.config == {"configurable": {"thread_id": "7:public-id"}}
+    assert len(agent.inputs["messages"]) == 3
+    assert out[-1]["thread_id"] == "public-id"
+
+
+def test_existing_checkpoint_sends_only_last_user():
+    """S3：已有历史时只追加最后一条 user。"""
+    from types import SimpleNamespace
+
+    from app.schemas.ai import ChatMessage
+    from langchain_core.messages import HumanMessage
+
+    class Fake:
+        def __init__(self):
+            self.inputs = None
+
+        async def aget_state(self, config):
+            return SimpleNamespace(
+                values={"messages": [HumanMessage(content="旧")], "phase": "result"}
+            )
+
+        async def astream(self, inputs, **kwargs):
+            self.inputs = inputs
+            yield (
+                (),
+                "messages",
+                (AIMessage(content="新答"), {"langgraph_checkpoint_ns": ""}),
+            )
+
+    agent = Fake()
+
+    async def collect():
+        return [
+            event
+            async for event in sa.stream_agent_reply(
+                agent,
+                [
+                    ChatMessage(role="user", content="旧"),
+                    ChatMessage(role="assistant", content="旧答"),
+                    ChatMessage(role="user", content="只发这句"),
+                ],
+                thread_id="public-id",
+                checkpoint_key="7:public-id",
+            )
+        ]
+
+    _run(collect())
+    assert len(agent.inputs["messages"]) == 1
+    assert agent.inputs["messages"][0].content == "只发这句"
+
+
+def test_baseline_read_failure_is_unavailable():
+    """S5：读状态失败不退回全量输入。"""
+    from app.schemas.ai import ChatMessage
+    from harness_engineering.api_view.checkpointer import CheckpointUnavailable
+
+    class Fake:
+        async def aget_state(self, config):
+            raise RuntimeError("sqlite locked")
+
+    async def collect():
+        async for _ in sa.stream_agent_reply(
+            Fake(),
+            [ChatMessage(role="user", content="hi")],
+            thread_id="public-id",
+            checkpoint_key="7:public-id",
+        ):
+            pass
+
+    with __import__("pytest").raises(CheckpointUnavailable) as exc:
+        _run(collect())
+    assert exc.value.code == "CHECKPOINTER_UNAVAILABLE"
+
+
+def test_baseline_does_not_replay_old_phase_todos_or_answer():
+    """S6/S7/S8：旧 phase、旧待办、旧回答不在新一轮重发；待办真变了才发。"""
+    old_todos = [{"content": "查实验室", "status": "pending"}]
+    new_todos = [{"content": "查实验室", "status": "completed"}]
+    baseline = sa._Baseline(
+        exists=True,
+        message_count=2,
+        phase="result",
+        todos=tuple(old_todos),
+    )
+    items = [
+        (
+            (),
+            "values",
+            {
+                "phase": "result",
+                "todos": old_todos,
+                "messages": [
+                    AIMessage(content="旧回答"),
+                    AIMessage(content="占位"),
+                    AIMessage(content="新回答"),
+                ],
+            },
+        ),
+        (
+            (),
+            "values",
+            {
+                "phase": "executing",
+                "todos": new_todos,
+                "messages": [
+                    AIMessage(content="旧回答"),
+                    AIMessage(content="占位"),
+                    AIMessage(content="新回答"),
+                ],
+            },
+        ),
+    ]
+    out = _run(_collect(items, baseline=baseline, token_mode="buffered"))
+    phases = [e for e in out if e["type"] == "phase"]
+    todos = [e for e in out if e["type"] == "todo_update"]
+    texts = [e.get("content") for e in out if e["type"] == "token"]
+    assert phases == [{"type": "phase", "phase": "executing", "label": "执行中"}]
+    assert len(todos) == 1
+    assert todos[0]["todos"][0]["status"] == "completed"
+    assert texts == ["新回答"]
+    assert out[-1]["thread_id"] == "tid-1"
+
+
 def test_cancelled_error_propagates():
     async def boom():
         raise asyncio.CancelledError()

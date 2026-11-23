@@ -412,6 +412,18 @@ def test_rubric_middleware_mounted_when_enabled(monkeypatch):
     assert mounted[0].tools == []
 
 
+def test_checkpointer_passed_to_deep_agent(monkeypatch):
+    """默认不传 saver。显式传入的对象原样交给 create_deep_agent。"""
+    captured = {}
+    _wire_assembly(monkeypatch, captured)
+    _run(main_agent.create_main_agent(_student(), "tok"))
+    assert captured["checkpointer"] is None
+
+    sentinel = object()
+    _run(main_agent.create_main_agent(_student(), "tok", checkpointer=sentinel))
+    assert captured["checkpointer"] is sentinel
+
+
 def test_rubric_middleware_absent_when_disabled(monkeypatch):
     captured = {}
     _wire_assembly(monkeypatch, captured)

@@ -2,8 +2,6 @@ import sys
 import types
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
-
 import pytest
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -16,20 +14,36 @@ config.UPLOAD_DIR = BACKEND_ROOT / "uploads"
 config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 config.MAX_FILE_SIZE = 100 * 1024 * 1024
 config.ALLOWED_EXTENSIONS = {".jpg", ".png", ".pdf"}
-config.settings = SimpleNamespace(
-    DATABASE_URL="sqlite://",
-    JWT_SECRET_KEY="phase1-tests-only-32-characters-xx",
-    JWT_EXPIRE_HOURS=1,
-    JWT_ALGORITHM="HS256",
-    LLM_API_KEY="unused",
-    LLM_MODEL="mock-model",
-    LAB_RUBRIC_MODEL="mock-rubric-model",
-    LLM_BASE_URL="http://127.0.0.1/unused",
-    LAB_AGENT_ENABLED=False,
-    LAB_AGENT_IDEMPOTENCY_ENABLED=True,
-    LAB_AGENT_IDEMPOTENCY_RETAIN_HOURS=24,
-    LAB_AGENT_IDEMPOTENCY_PROCESSING_STALE_SECONDS=300,
-)
+class _TestSettings:
+    """测试用配置。checkpointer_enabled 的规则和生产 Settings 一致。"""
+
+    def __init__(self) -> None:
+        self.DATABASE_URL = "sqlite://"
+        self.JWT_SECRET_KEY = "phase1-tests-only-32-characters-xx"
+        self.JWT_EXPIRE_HOURS = 1
+        self.JWT_ALGORITHM = "HS256"
+        self.LLM_API_KEY = "unused"
+        self.LLM_MODEL = "mock-model"
+        self.LAB_RUBRIC_MODEL = "mock-rubric-model"
+        self.LLM_BASE_URL = "http://127.0.0.1/unused"
+        self.LAB_AGENT_ENABLED = False
+        self.LAB_AGENT_IDEMPOTENCY_ENABLED = True
+        self.LAB_AGENT_IDEMPOTENCY_RETAIN_HOURS = 24
+        self.LAB_AGENT_IDEMPOTENCY_PROCESSING_STALE_SECONDS = 300
+        self.LAB_AGENT_WRITE_ENABLED = False
+        self.LAB_AGENT_CHECKPOINTER_ENABLED = None
+        self.LAB_AGENT_CHECKPOINTER_BACKEND = "sqlite"
+        self.LAB_AGENT_CHECKPOINTER_PATH = "data/agent/checkpoints.sqlite"
+        self.LAB_AGENT_INTERRUPT_TTL_SECONDS = 900
+
+    @property
+    def checkpointer_enabled(self) -> bool:
+        if self.LAB_AGENT_CHECKPOINTER_ENABLED is None:
+            return self.LAB_AGENT_WRITE_ENABLED
+        return self.LAB_AGENT_CHECKPOINTER_ENABLED
+
+
+config.settings = _TestSettings()
 sys.modules["app.config"] = config
 
 kb = types.ModuleType("app.services.kb_service")

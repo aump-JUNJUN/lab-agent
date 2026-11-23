@@ -110,7 +110,7 @@ def _validate_subagent_tool_sets(subagents: list[dict]) -> None:
         )
 
 
-async def create_main_agent(ctx: LabContext, user_token: str):
+async def create_main_agent(ctx: LabContext, user_token: str, checkpointer=None):
 
     if ctx.role != "student":
         raise AgentUnavailable("AGENT_NOT_READY", "当前角色暂不支持智能助手")
@@ -188,8 +188,8 @@ async def create_main_agent(ctx: LabContext, user_token: str):
             middleware=middleware,
             subagents=subagents,
             backend=StateBackend(),
-            interrupt_on={},
-            checkpointer=None,
+            interrupt_on={},  # L2.4 才给写工具配暂停
+            checkpointer=checkpointer,
             name="lab-main-agent",
         )
     except AgentUnavailable:
