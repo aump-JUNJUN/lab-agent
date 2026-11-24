@@ -9,7 +9,9 @@ const AGENT_ERROR_TEXT = {
   AGENT_RUNTIME_ERROR: '智能助手暂时不可用，请稍后重试',
   AGENT_TOOLS_UNAVAILABLE: '查询工具暂时不可用，请稍后重试',
   AGENT_NOT_READY: '智能助手还没准备好，请稍后再试',
-  LLM_UNCONFIGURED: '智能助手还没准备好，请稍后再试'
+  LLM_UNCONFIGURED: '智能助手还没准备好，请稍后再试',
+  // L3.2：刷新后卡未重建、又发普通消息时后端会回此码（完整恢复在 L3.4）
+  PENDING_INTERRUPT: '还有待确认的操作，请先处理上方确认或刷新页面',
 }
 
 export function agentErrorText(code, fallbackMessage) {
