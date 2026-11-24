@@ -1,8 +1,8 @@
 /**
- * L3.3 发送 + 批准/拒绝：复用 applyEvent，resume 单请求锁；不调 /state。
+ * L3.4 发送 + 批准/拒绝 + 刷新恢复：挂载时 /state 重建卡；失败安静降级。
  */
 
-import { onScopeDispose, reactive, ref, watch } from 'vue'
+import { onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getUserInfo } from '@/utils/auth'
 import {
@@ -23,7 +23,12 @@ import {
   RESUME_MESSAGE_MAX,
 } from '@/utils/chatState'
 import { agentErrorText } from '@/constants/agentErrors'
-import { chatStreamApi, resumeChatApi, handleUnauthorized } from '@/api/ai'
+import {
+  chatStreamApi,
+  resumeChatApi,
+  getThreadStateApi,
+  handleUnauthorized,
+} from '@/api/ai'
 
 const WELCOME_TEXT =
   '您好，我是实验室助手。你可以向我提问怎么预约、取消。也可以说（帮我预约明天下午的科学实验室），确认后我会帮你提交'
@@ -40,7 +45,12 @@ export function useAgentChat() {
   const chat = reactive(createChatState())
   const input = ref('')
   const loading = ref(false)
+  const syncing = ref(false)
   let controller = null
+  let syncPromise = null
+  let syncSeq = -1
+  let interactionSeq = 0
+  let disposed = false
 
   // 只存 role/content；卡、status、steps 不进缓存
   watch(
@@ -68,6 +78,24 @@ export function useAgentChat() {
     if (code === 'PENDING_INTERRUPT') {
       if (!assistant.content) assistant.content = text
       markReviewing(assistant)
+      ElMessage.warning(text)
+      // 刷新后 /state 未回时用户可能已发送；无卡则拉一次把卡找回来
+      if (!chat.card) {
+        syncState().catch(() => {})
+      }
+      return
+    }
+
+    if (code === 'WRITE_CHANNEL_NOT_READY') {
+      Object.assign(chat, reduce(chat, { type: 'readonly' }))
+      if (!assistant.content) assistant.content = text
+      ElMessage.info(text)
+      return
+    }
+
+    if (code === 'AGENT_DISABLED') {
+      Object.assign(chat, reduce(chat, { type: 'disabled' }))
+      if (!assistant.content) assistant.content = text
       ElMessage.warning(text)
       return
     }
@@ -205,12 +233,22 @@ export function useAgentChat() {
           threadId.value = evt.thread_id
           saveThreadId(user, evt.thread_id)
         }
-        Object.assign(chat, reduce(chat, evt))
+        Object.assign(
+          chat,
+          reduce(chat, {
+            type: 'done',
+            interrupted: evt.interrupted === true,
+          }),
+        )
         assistant.status = ''
         if (evt.interrupted === true) {
           // 不落 result，避免「库没写却显示已完成」
           assistant.phase = 'reviewing'
           assistant.phaseLabel = '待确认'
+          // 丢了 interrupt 帧：用 /state 补卡，只这一次
+          if (!chat.card) {
+            syncState().catch(() => {})
+          }
         } else {
           assistant.phase = 'result'
           assistant.phaseLabel = '已完成'
@@ -224,9 +262,75 @@ export function useAgentChat() {
     }
   }
 
+  async function doSyncState(seq) {
+    const id = threadId.value
+    if (!id) return
+
+    syncing.value = true
+
+    try {
+      const payload = await getThreadStateApi(id)
+
+      // 页面卸载 / 用户已开始新的聊天或恢复：丢弃过期结果
+      if (disposed || seq !== interactionSeq || threadId.value !== id) return
+
+      const next = reduce(chat, { type: 'restore', payload })
+      const shouldClearThread = next.clearThread === true
+      delete next.clearThread
+
+      Object.assign(chat, next)
+
+      if (shouldClearThread) {
+        threadId.value = null
+        clearChatSession(user)
+      }
+    } catch (err) {
+      if (disposed) return
+
+      if (err?.code === 401) {
+        handleUnauthorized()
+        return
+      }
+
+      // 过期响应同样不能覆盖新请求
+      if (seq !== interactionSeq || threadId.value !== id) return
+
+      Object.assign(
+        chat,
+        reduce(chat, {
+          type: 'error',
+          code: 'STATE_UNAVAILABLE',
+        }),
+      )
+    } finally {
+      syncing.value = false
+    }
+  }
+
+  function syncState() {
+    if (disposed || !threadId.value) return Promise.resolve()
+
+    const seq = interactionSeq
+
+    // 同一时刻只允许一个 /state；如果旧请求已过期，等它结束后再补一次
+    if (syncPromise) {
+      if (syncSeq === seq) return syncPromise
+      return syncPromise.then(() => syncState())
+    }
+
+    syncSeq = seq
+    syncPromise = doSyncState(seq).finally(() => {
+      syncPromise = null
+      syncSeq = -1
+    })
+    return syncPromise
+  }
+
   async function send(text) {
     const content = (text || '').trim()
     if (!content || isInputLocked(chat.phase, loading.value)) return
+
+    interactionSeq += 1
 
     messages.value.push({ role: 'user', content })
     input.value = ''
@@ -278,6 +382,8 @@ export function useAgentChat() {
     if (!decision || !threadId.value || loading.value || !chat.card) return
     if (decision.type === 'approve' && !canApprove(chat.card)) return
     if (decision.type === 'reject' && !canReject(chat.card)) return
+
+    interactionSeq += 1
 
     const assistant = reactive({
       role: 'assistant',
@@ -346,23 +452,26 @@ export function useAgentChat() {
     return resume(decision)
   }
 
-  // L3.4 填充：GET /state → stateFromResponse → Object.assign(chat, next)
-  function syncState() {
-    return Promise.resolve()
-  }
-
   const abortCurrent = () => {
     controller?.abort()
     controller = null
   }
 
-  onScopeDispose(abortCurrent)
+  onMounted(() => {
+    syncState()
+  })
+
+  onScopeDispose(() => {
+    disposed = true
+    abortCurrent()
+  })
 
   return {
     messages,
     threadId,
     chat,
     loading,
+    syncing,
     input,
     send,
     approve,

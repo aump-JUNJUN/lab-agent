@@ -75,7 +75,7 @@
         </div>
       </div>
 
-      <!-- L3.3：可操作确认卡；卡不是消息，不参与 messages 缓存 -->
+      <!-- L3.4：有卡先画卡；/state 中画骨架；降级态可重连 -->
       <ConfirmCard
         v-if="chat.card"
         :card="chat.card"
@@ -86,8 +86,23 @@
         @approve="approve"
         @reject="reject"
       />
-      <div v-else-if="chat.phase === 'awaiting'" class="chat-notice">
-        确认信息暂时不可用，请刷新页面重试
+      <el-skeleton
+        v-else-if="syncing"
+        class="chat-state-skeleton"
+        :rows="3"
+        animated
+      />
+      <div v-else-if="stateNotice" class="chat-notice">
+        <span>{{ stateNotice.text }}</span>
+        <el-button
+          v-if="stateNotice.retry && threadId"
+          size="small"
+          :loading="syncing"
+          :disabled="syncing"
+          @click="syncState()"
+        >
+          重新连接
+        </el-button>
       </div>
 
       <div class="chat-input">
@@ -109,7 +124,7 @@
           发送
         </el-button>
       </div>
-      <div v-if="inputLocked" class="chat-hint">请先处理上方确认</div>
+      <div v-if="inputHint" class="chat-hint">{{ inputHint }}</div>
     </el-card>
   </div>
 </template>
@@ -122,15 +137,77 @@ import ConfirmCard from '@/components/agent/ConfirmCard.vue'
 import PhaseBar from '@/components/agent/PhaseBar.vue'
 import TodoListPanel from '@/components/agent/TodoListPanel.vue'
 import { useAgentChat } from '@/composables/useAgentChat'
+import { agentErrorText } from '@/constants/agentErrors'
 import { ChatPhase, isInputLocked } from '@/utils/chatState'
 
-const { messages, threadId, chat, loading, input, send, approve, reject } = useAgentChat()
+const {
+  messages,
+  threadId,
+  chat,
+  loading,
+  syncing,
+  input,
+  send,
+  approve,
+  reject,
+  syncState,
+} = useAgentChat()
 
 const listRef = ref()
 const inputLocked = computed(() => isInputLocked(chat.phase, loading.value))
-const inputPlaceholder = computed(() =>
-  inputLocked.value ? '请先处理上方确认' : '问问实验室怎么预约、开放时间...',
-)
+
+const inputHint = computed(() => {
+  if (chat.phase === ChatPhase.DISABLED) {
+    return '智能助手暂时关闭，请稍后再试'
+  }
+  if (inputLocked.value) {
+    return '请先处理上方确认'
+  }
+  return ''
+})
+
+const inputPlaceholder = computed(() => {
+  if (chat.phase === ChatPhase.DISABLED) return '智能助手暂时关闭'
+  if (inputLocked.value) return '请先处理上方确认'
+  return '问问实验室怎么预约、开放时间...'
+})
+
+const stateNotice = computed(() => {
+  if (chat.phase === ChatPhase.EXPIRED) {
+    return { text: '上次确认已过期，请重新描述需求', retry: false }
+  }
+  if (chat.phase === ChatPhase.READONLY) {
+    return {
+      text: agentErrorText('WRITE_CHANNEL_NOT_READY'),
+      retry: false,
+    }
+  }
+  if (chat.phase === ChatPhase.DISABLED) {
+    return {
+      text: agentErrorText('AGENT_DISABLED'),
+      retry: false,
+    }
+  }
+  if (chat.phase === ChatPhase.ERROR) {
+    return {
+      text: agentErrorText(chat.errorCode || 'STATE_UNAVAILABLE'),
+      retry: !!threadId.value,
+    }
+  }
+  if (chat.errorCode === 'INVALID_THREAD_ID') {
+    return {
+      text: agentErrorText('INVALID_THREAD_ID'),
+      retry: false,
+    }
+  }
+  if (chat.phase === ChatPhase.AWAITING && !chat.card) {
+    return {
+      text: '确认信息暂时不可用，请重新连接',
+      retry: !!threadId.value,
+    }
+  }
+  return null
+})
 
 // interrupt 到达时 loading 仍 true，但不显示「正在提交」；只在 resuming / card.busy 时 busy
 const cardBusy = computed(
@@ -189,12 +266,20 @@ const parseMarkdown = (text) => {
   font-size: 12px;
   color: #909399;
 }
+.chat-state-skeleton {
+  margin: 8px 0 12px;
+}
 .chat-notice {
-  margin: 8px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0 12px;
   padding: 10px 12px;
+  border: 1px solid #e4e7ed;
   border-radius: 6px;
-  background: #fdf6ec;
-  color: #e6a23c;
+  background: #f5f7fa;
+  color: #606266;
   font-size: 13px;
 }
 </style>
