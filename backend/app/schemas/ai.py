@@ -72,6 +72,9 @@ class ChatRequest(BaseModel):
         pattern=r"^[A-Za-z0-9_-]{1,64}$",
     )
     resume: ResumeDecision | None = None
+    # L3 新前端显式声明；L3.5 起用于写路径门禁。旧前端不带仍然合法。
+    # 本层（L3.1）只让字段过校验，不做门禁读取。
+    client: Literal["l3"] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "ChatRequest":
