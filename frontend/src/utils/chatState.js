@@ -248,6 +248,25 @@ export function reduce(state, event) {
   }
 }
 
+/** 拒绝附言上限，与后端 ResumeDecision.message max_length=200 对齐。 */
+export const RESUME_MESSAGE_MAX = 200
+
+/**
+ * 构造 /resume 的请求体。
+ * - approve 永远不带 message
+ * - reject 空附言不带 message 字段
+ * - 未知类型/超长返回 null，调用方不得发请求
+ */
+export function buildResumeDecision(type, message = '') {
+  if (type === 'approve') return { type: 'approve' }
+  if (type !== 'reject') return null
+
+  const text = typeof message === 'string' ? message.trim() : ''
+  if (text.length > RESUME_MESSAGE_MAX) return null
+
+  return text ? { type: 'reject', message: text } : { type: 'reject' }
+}
+
 /** 能否点批准：未过期、不 busy、且 allowedDecisions 含 approve。 */
 export function canApprove(card) {
   return (

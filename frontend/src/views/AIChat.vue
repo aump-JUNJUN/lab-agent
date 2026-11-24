@@ -75,12 +75,16 @@
         </div>
       </div>
 
-      <!-- L3.2：只读确认卡；卡不是消息，不参与 messages 缓存 -->
+      <!-- L3.3：可操作确认卡；卡不是消息，不参与 messages 缓存 -->
       <ConfirmCard
         v-if="chat.card"
         :card="chat.card"
-        :busy="loading || chat.card.busy"
-        :actions-enabled="false"
+        :busy="cardBusy"
+        :disabled="cardDisabled"
+        :actions-enabled="true"
+        :hint="cardHint"
+        @approve="approve"
+        @reject="reject"
       />
       <div v-else-if="chat.phase === 'awaiting'" class="chat-notice">
         确认信息暂时不可用，请刷新页面重试
@@ -118,15 +122,33 @@ import ConfirmCard from '@/components/agent/ConfirmCard.vue'
 import PhaseBar from '@/components/agent/PhaseBar.vue'
 import TodoListPanel from '@/components/agent/TodoListPanel.vue'
 import { useAgentChat } from '@/composables/useAgentChat'
-import { isInputLocked } from '@/utils/chatState'
+import { ChatPhase, isInputLocked } from '@/utils/chatState'
 
-const { messages, chat, loading, input, send } = useAgentChat()
+const { messages, threadId, chat, loading, input, send, approve, reject } = useAgentChat()
 
 const listRef = ref()
 const inputLocked = computed(() => isInputLocked(chat.phase, loading.value))
 const inputPlaceholder = computed(() =>
   inputLocked.value ? '请先处理上方确认' : '问问实验室怎么预约、开放时间...',
 )
+
+// interrupt 到达时 loading 仍 true，但不显示「正在提交」；只在 resuming / card.busy 时 busy
+const cardBusy = computed(
+  () =>
+    (loading.value && chat.phase === ChatPhase.RESUMING) || chat.card?.busy === true,
+)
+const cardDisabled = computed(
+  () => !threadId.value || loading.value || chat.phase !== ChatPhase.AWAITING,
+)
+const cardHint = computed(() => {
+  if (loading.value && chat.phase === ChatPhase.AWAITING) {
+    return '正在准备确认…'
+  }
+  if (!threadId.value) {
+    return '会话标识缺失，请刷新页面恢复'
+  }
+  return ''
+})
 
 const handleSend = () => send(input.value)
 

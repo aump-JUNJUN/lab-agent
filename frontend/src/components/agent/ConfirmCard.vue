@@ -5,7 +5,7 @@
       <span>{{ title }}</span>
     </div>
 
-    <div v-if="card.expired" class="confirm-card__expired">确认已过期，请重新描述需求</div>
+    <div v-if="card.expired" class="confirm-card__expired">确认已过期，请重新发起</div>
 
     <template v-else>
       <pre class="confirm-card__summary">{{ card.summary || '请核对本次操作' }}</pre>
@@ -19,38 +19,60 @@
           v-if="canApprove"
           type="primary"
           :loading="actionsEnabled && busy"
-          :disabled="!actionsEnabled || busy"
+          :disabled="!actionsEnabled || disabled || busy || rejectOpen"
           @click="requestApprove"
         >
           {{ approveText }}
         </el-button>
-        <el-button :disabled="!actionsEnabled || busy" @click="requestReject">
-          {{ canApprove ? '拒绝并重新描述' : '拒绝' }}
+        <el-button
+          :loading="actionsEnabled && busy && !canApprove"
+          :disabled="!actionsEnabled || disabled || busy || rejectOpen"
+          @click="requestReject"
+        >
+          拒绝并重新描述
         </el-button>
       </div>
 
-      <div v-if="!actionsEnabled" class="confirm-card__hint">
-        确认功能即将接通，当前不会提交
+      <div v-if="rejectOpen" class="confirm-card__reject">
+        <el-input
+          v-model="rejectText"
+          type="textarea"
+          :rows="2"
+          :maxlength="RESUME_MESSAGE_MAX"
+          show-word-limit
+          :disabled="busy"
+          placeholder="本次不会提交，请说明要改什么（可留空）"
+        />
+        <div class="confirm-card__reject-actions">
+          <el-button :disabled="busy" @click="resetReject">取消</el-button>
+          <el-button type="danger" :disabled="busy || rejectTooLong" @click="submitReject">
+            提交
+          </el-button>
+        </div>
       </div>
 
+      <div v-if="hint" class="confirm-card__hint">{{ hint }}</div>
       <div class="confirm-card__expiry">{{ expiryText }}</div>
     </template>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { WarningFilled } from '@element-plus/icons-vue'
+import { RESUME_MESSAGE_MAX } from '@/utils/chatState'
 
 const props = defineProps({
   card: { type: Object, required: true },
   busy: { type: Boolean, default: false },
   // L3.2 固定 false；L3.3 打开后才真正 emit
   actionsEnabled: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
+  hint: { type: String, default: '确认功能即将接通，当前不会提交' },
 })
 const emit = defineEmits(['approve', 'reject'])
 
-// interrupt_type 与后端 WRITE_TOOLS 名称一致
+// interrupt_type 与后端 WRITE_TOOLS 名称一致（check_in / check_out）
 const TITLES = {
   reservation_create: '待确认预约',
   reservation_cancel: '待确认取消',
@@ -92,15 +114,53 @@ const expiryText = computed(() => {
   })}`
 })
 
+const rejectOpen = ref(false)
+const rejectText = ref('')
+
+const rejectTooLong = computed(() => rejectText.value.length > RESUME_MESSAGE_MAX)
+
 function requestApprove() {
-  if (!props.actionsEnabled || props.busy || !canApprove.value) return
+  if (!props.actionsEnabled || props.disabled || props.busy) return
+  if (!canApprove.value) return
   emit('approve')
 }
 
 function requestReject() {
-  if (!props.actionsEnabled || props.busy) return
-  emit('reject')
+  if (!props.actionsEnabled || props.disabled || props.busy || rejectOpen.value) return
+  rejectOpen.value = true
 }
+
+function resetReject() {
+  rejectOpen.value = false
+  rejectText.value = ''
+}
+
+function submitReject() {
+  if (!props.actionsEnabled || props.disabled || props.busy) return
+  if (rejectTooLong.value) return
+  emit('reject', rejectText.value.trim())
+  resetReject()
+}
+
+watch(() => props.card, resetReject)
+watch(
+  () => props.actionsEnabled,
+  (enabled) => {
+    if (!enabled) resetReject()
+  },
+)
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) resetReject()
+  },
+)
+watch(
+  () => props.busy,
+  (busy) => {
+    if (busy) resetReject()
+  },
+)
 </script>
 
 <style scoped>
@@ -145,6 +205,15 @@ function requestReject() {
   display: flex;
   gap: 8px;
   margin-top: 10px;
+}
+.confirm-card__reject {
+  margin-top: 10px;
+}
+.confirm-card__reject-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
 }
 .confirm-card__hint {
   margin-top: 8px;

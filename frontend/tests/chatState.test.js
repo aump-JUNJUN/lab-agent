@@ -9,6 +9,8 @@ import {
   canApprove,
   canReject,
   isInputLocked,
+  RESUME_MESSAGE_MAX,
+  buildResumeDecision,
 } from '../src/utils/chatState.js'
 import * as frames from './fixtures/l3Frames.js'
 import {
@@ -291,4 +293,28 @@ test('second interrupt replaces previous card', () => {
   })
   assert.equal(state.card.interruptType, 'reservation_cancel')
   assert.equal(state.card.summary, '确认取消吗？')
+})
+
+test('approve never carries message', () => {
+  assert.deepEqual(buildResumeDecision('approve', 'x'), { type: 'approve' })
+})
+
+test('reject with empty message omits field', () => {
+  assert.deepEqual(buildResumeDecision('reject', '   '), { type: 'reject' })
+})
+
+test('reject trims message', () => {
+  assert.deepEqual(buildResumeDecision('reject', '  改成 3 人  '), {
+    type: 'reject',
+    message: '改成 3 人',
+  })
+})
+
+test('reject over limit is rejected', () => {
+  assert.equal(buildResumeDecision('reject', 'x'.repeat(RESUME_MESSAGE_MAX + 1)), null)
+})
+
+test('unknown decision type is rejected', () => {
+  assert.equal(buildResumeDecision('edit'), null)
+  assert.equal(buildResumeDecision('other'), null)
 })

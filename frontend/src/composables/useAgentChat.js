@@ -1,6 +1,5 @@
 /**
- * L3.2 发送链路：消息、thread、状态、SSE 事件归并。
- * 本层只出卡、锁输入；不调 resume / state，不返回 approve/reject。
+ * L3.3 发送 + 批准/拒绝：复用 applyEvent，resume 单请求锁；不调 /state。
  */
 
 import { onScopeDispose, reactive, ref, watch } from 'vue'
@@ -11,15 +10,20 @@ import {
   saveMessages,
   loadThreadId,
   saveThreadId,
+  clearChatSession,
 } from '@/utils/chatThread'
 import {
   ChatPhase,
+  buildResumeDecision,
+  canApprove,
+  canReject,
   createChatState,
   isInputLocked,
   reduce,
+  RESUME_MESSAGE_MAX,
 } from '@/utils/chatState'
 import { agentErrorText } from '@/constants/agentErrors'
-import { chatStreamApi, handleUnauthorized } from '@/api/ai'
+import { chatStreamApi, resumeChatApi, handleUnauthorized } from '@/api/ai'
 
 const WELCOME_TEXT =
   '您好，我是实验室助手。你可以向我提问怎么预约、取消。也可以说（帮我预约明天下午的科学实验室），确认后我会帮你提交'
@@ -49,34 +53,78 @@ export function useAgentChat() {
     return evt.label || evt.name || '工具'
   }
 
+  function markReviewing(assistant) {
+    if (!chat.card) return
+    assistant.phase = 'reviewing'
+    assistant.phaseLabel = '待确认'
+  }
+
   function handleError(evt, assistant) {
     const code = evt.error_code || 'AGENT_RUNTIME_ERROR'
     const text = agentErrorText(code, evt.message)
 
-    // 输入锁正常时不该出现；多标签/竞态下后端会回这个码
+    assistant.status = ''
+
     if (code === 'PENDING_INTERRUPT') {
-      assistant.status = ''
       if (!assistant.content) assistant.content = text
-      if (chat.card) {
-        assistant.phase = 'reviewing'
-        assistant.phaseLabel = '待确认'
-      }
+      markReviewing(assistant)
       ElMessage.warning(text)
       return
     }
 
-    // 有卡时保留卡，避免「输入恢复但旧卡还能点」的混合态
+    if (code === 'THREAD_BUSY') {
+      Object.assign(chat, reduce(chat, { type: 'resume_failed', code }))
+      if (!assistant.content) assistant.content = text
+      markReviewing(assistant)
+      ElMessage.warning(text)
+      return
+    }
+
+    if (code === 'DECISION_NOT_ALLOWED') {
+      Object.assign(chat, reduce(chat, { type: 'resume_failed', code }))
+      if (!assistant.content) assistant.content = text
+      markReviewing(assistant)
+      ElMessage.warning(text)
+      return
+    }
+
+    if (code === 'CHECKPOINTER_UNAVAILABLE') {
+      Object.assign(chat, reduce(chat, { type: 'resume_failed', code }))
+      if (!assistant.content) assistant.content = text
+      markReviewing(assistant)
+      ElMessage.warning(text)
+      return
+    }
+
+    if (code === 'NO_PENDING_INTERRUPT') {
+      Object.assign(chat, reduce(chat, { type: 'stale' }))
+      if (!assistant.content) assistant.content = text
+      ElMessage.info(text)
+      return
+    }
+
+    if (code === 'INTERRUPT_EXPIRED') {
+      Object.assign(chat, reduce(chat, { type: 'expired' }))
+      if (!assistant.content) assistant.content = text
+      ElMessage.warning(text)
+      return
+    }
+
+    if (code === 'INVALID_THREAD_ID') {
+      threadId.value = null
+      clearChatSession(user)
+      Object.assign(chat, reduce(chat, { type: 'stale' }))
+      if (!assistant.content) assistant.content = text
+      ElMessage.warning(text)
+      return
+    }
+
     Object.assign(
       chat,
       reduce(chat, chat.card ? { type: 'resume_failed', code } : { type: 'error', code }),
     )
-
-    assistant.status = ''
     if (!assistant.content) assistant.content = text
-    if (chat.card) {
-      assistant.phase = 'reviewing'
-      assistant.phaseLabel = '待确认'
-    }
+    markReviewing(assistant)
     ElMessage.error(text)
   }
 
@@ -87,7 +135,14 @@ export function useAgentChat() {
     }
 
     const code = err?.code || 'NETWORK_ERROR'
-    const text = agentErrorText(code, err?.message)
+    let text
+    if (err?.code) {
+      text = agentErrorText(code, err?.message)
+    } else if (err?.name === 'TypeError') {
+      text = '网络异常，请刷新页面核对结果'
+    } else {
+      text = err?.message || '连接中断，请刷新页面核对结果'
+    }
 
     Object.assign(
       chat,
@@ -96,10 +151,7 @@ export function useAgentChat() {
 
     assistant.status = ''
     if (!assistant.content) assistant.content = text
-    if (chat.card) {
-      assistant.phase = 'reviewing'
-      assistant.phaseLabel = '待确认'
-    }
+    markReviewing(assistant)
     ElMessage.error(text)
   }
 
@@ -222,6 +274,78 @@ export function useAgentChat() {
     }
   }
 
+  async function resume(decision) {
+    if (!decision || !threadId.value || loading.value || !chat.card) return
+    if (decision.type === 'approve' && !canApprove(chat.card)) return
+    if (decision.type === 'reject' && !canReject(chat.card)) return
+
+    const assistant = reactive({
+      role: 'assistant',
+      content: '',
+      status: decision.type === 'approve' ? '正在提交…' : '正在处理…',
+      steps: [],
+      phase: 'executing',
+      phaseLabel: '执行中',
+      todos: [],
+      processOpen: true,
+    })
+    messages.value.push(assistant)
+
+    loading.value = true
+    Object.assign(chat, reduce(chat, { type: 'resume_start' }))
+
+    controller?.abort()
+    controller = new AbortController()
+
+    try {
+      await resumeChatApi(
+        threadId.value,
+        decision,
+        (evt) => applyEvent(evt, assistant),
+        controller.signal,
+      )
+    } catch (err) {
+      if (err?.name !== 'AbortError') handleTransportError(err, assistant)
+    } finally {
+      loading.value = false
+
+      // 正常路径 done 已迁走；只有 abort/异常仍停在 resuming 时兜底
+      if (chat.phase === ChatPhase.RESUMING) {
+        Object.assign(
+          chat,
+          reduce(chat, {
+            type: 'done',
+            interrupted: !!chat.card,
+          }),
+        )
+      }
+
+      assistant.status = ''
+
+      // 拒绝成功且后端没有正文时补一句，避免空气泡
+      if (
+        decision.type === 'reject' &&
+        chat.phase === ChatPhase.IDLE &&
+        !assistant.content.trim()
+      ) {
+        assistant.content = '已取消本次操作，未提交'
+      }
+    }
+  }
+
+  function approve() {
+    return resume(buildResumeDecision('approve'))
+  }
+
+  function reject(message) {
+    const decision = buildResumeDecision('reject', message)
+    if (!decision) {
+      ElMessage.warning(`附言最多 ${RESUME_MESSAGE_MAX} 字`)
+      return Promise.resolve()
+    }
+    return resume(decision)
+  }
+
   // L3.4 填充：GET /state → stateFromResponse → Object.assign(chat, next)
   function syncState() {
     return Promise.resolve()
@@ -241,6 +365,8 @@ export function useAgentChat() {
     loading,
     input,
     send,
+    approve,
+    reject,
     syncState,
   }
 }
