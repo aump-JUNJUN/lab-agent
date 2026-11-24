@@ -46,3 +46,106 @@ def test_error_is_terminal_shape():
     assert event["type"] == "error"
     assert event["error_code"] == "AUTH_EXPIRED"
     assert "message" not in event
+
+
+def test_interrupt_frame_shape():
+    frame = _sse_line(
+        {
+            "type": "interrupt",
+            "interrupt_type": "reservation_create",
+            "summary": "请核对",
+            "allowed_decisions": ["approve", "reject"],
+        }
+    )
+    assert "event:" not in frame
+    event = _parse([frame])[0]
+    assert set(event) <= {
+        "type",
+        "interrupt_type",
+        "summary",
+        "allowed_decisions",
+        "missing_fields",
+    }
+    assert event["type"] == "interrupt"
+
+
+def test_done_always_has_interrupted():
+    frame = _sse_line(
+        {"type": "done", "thread_id": "abc", "interrupted": False}
+    )
+    event = _parse([frame])[0]
+    assert event["thread_id"] == "abc"
+    assert event["interrupted"] is False
+
+
+def test_interrupt_newlines_escaped():
+    summary = "第一行\n第二行"
+    frame = _sse_line(
+        {
+            "type": "interrupt",
+            "interrupt_type": "reservation_create",
+            "summary": summary,
+            "allowed_decisions": ["approve", "reject"],
+        }
+    )
+    assert frame.count("\n") == 2  # 仅末尾 \n\n
+    assert frame.endswith("\n\n")
+    event = _parse([frame])[0]
+    assert event["summary"] == summary
+
+
+def test_error_after_interrupt_not_followed_by_done():
+    frames = [
+        _sse_line(
+            {
+                "type": "interrupt",
+                "interrupt_type": "reservation_create",
+                "summary": "x",
+                "allowed_decisions": ["reject"],
+            }
+        ),
+        _sse_line({"type": "error", "error_code": "AGENT_RUNTIME_ERROR"}),
+    ]
+    events = _parse(frames)
+    assert events[-1]["type"] == "error"
+    assert not any(e["type"] == "done" for e in events)
+
+
+def test_no_internal_keys_in_frames():
+    frames = [
+        _sse_line(
+            {
+                "type": "interrupt",
+                "interrupt_type": "reservation_create",
+                "summary": "请核对",
+                "allowed_decisions": ["approve", "reject"],
+            }
+        ),
+        _sse_line({"type": "done", "thread_id": "t1", "interrupted": True}),
+    ]
+    blob = "".join(frames)
+    for key in (
+        "checkpoint_key",
+        "checkpoint_ns",
+        "user_id",
+        "interrupt_id",
+        "description",
+    ):
+        assert key not in blob
+
+
+def test_no_jwt_in_interrupt_summary():
+    from harness_engineering.api_view.interrupts import clean_summary
+
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"
+    summary = clean_summary(f"请核对 Bearer {jwt}\n确认办理吗？")
+    frame = _sse_line(
+        {
+            "type": "interrupt",
+            "interrupt_type": "reservation_create",
+            "summary": summary,
+            "allowed_decisions": ["approve", "reject"],
+        }
+    )
+    assert jwt not in frame
+    assert not _JWT.search(frame)

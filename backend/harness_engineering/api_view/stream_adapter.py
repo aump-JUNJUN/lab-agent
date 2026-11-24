@@ -534,12 +534,23 @@ async def adapt_graph_stream(
                     from harness_engineering.agent.tool_contract import WRITE_TOOLS
 
                     if name in WRITE_TOOLS:
+                        # 兜底文案要读 id/status_text/message；尽量留 dict，不要只留预览字符串。
+                        write_src: Any = src
+                        raw = _as_text(getattr(message, "content", message))
+                        try:
+                            parsed = json.loads(raw)
+                        except (TypeError, ValueError, json.JSONDecodeError):
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            write_src = parsed
+                        elif not ok and isinstance(src, str):
+                            write_src = {"message": src, "error_code": error_code}
                         write_events.append(
                             {
                                 "name": name,
                                 "ok": ok,
                                 "error_code": error_code,
-                                "src": src,
+                                "src": write_src,
                             }
                         )
                     if error_code in _FATAL_AUTH:

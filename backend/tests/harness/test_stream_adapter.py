@@ -680,3 +680,450 @@ def test_cancelled_error_propagates():
                 pass
 
     _run(run())
+
+
+# ----- L2.7 interrupt / resume / write fallback -----
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from app.schemas.ai import ChatMessage, ResumeDecision
+from harness_engineering.agent.schema import LabContext
+from harness_engineering.api_view.interrupts import NormalizedInterrupt
+from harness_engineering.api_view.trace_recorder import TurnTrace
+
+
+def _interrupt(value, interrupt_id="int-1"):
+    return SimpleNamespace(id=interrupt_id, value=value)
+
+
+def _batched(name="reservation_create", args=None, allowed=("approve", "reject")):
+    return {
+        "action_requests": [
+            {
+                "name": name,
+                "args": args
+                or {
+                    "lab_id": 4,
+                    "date": "2026-11-25",
+                    "start_time": "14:00",
+                    "end_time": "16:00",
+                    "people_count": 4,
+                    "purpose": "research",
+                },
+                "description": "Tool execution requires approval",
+            }
+        ],
+        "review_configs": [{"action_name": name, "allowed_decisions": list(allowed)}],
+    }
+
+
+def _summary_text():
+    return "请核对预约信息：\n- 实验室 ID：4\n- 日期：2026-11-25\n\n确认办理吗？"
+
+
+def _trace():
+    return TurnTrace(
+        ctx=LabContext(
+            user_id=1, username="s", name="S", role="student", today="2026-11-24"
+        ),
+        messages=[ChatMessage(role="user", content="约一下")],
+        request_id="r1",
+        thread_id="tid-1",
+        model="mock",
+    )
+
+
+def test_interrupt_stream_emits_summary_interrupt_done():
+    summary = _summary_text()
+    items = [
+        _vals(
+            {
+                "messages": [AIMessage(content=summary)],
+                "__interrupt__": (_interrupt(_batched()),),
+            },
+            namespace=("tools:abc",),
+        ),
+    ]
+    out = _run(_collect(items))
+    types = [e["type"] for e in out]
+    assert types == ["token", "interrupt", "done"]
+    assert out[0]["content"] == summary
+    assert out[1]["interrupt_type"] == "reservation_create"
+    assert out[-1] == {"type": "done", "thread_id": "tid-1", "interrupted": True}
+
+
+def test_interrupt_buffered_flushes_before_interrupt():
+    summary = _summary_text()
+    items = [
+        _msg(
+            AIMessage(content="草稿正文"),
+            {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+        ),
+        _vals(
+            {
+                "messages": [AIMessage(content=summary)],
+                "__interrupt__": (_interrupt(_batched()),),
+            }
+        ),
+    ]
+    out = _run(_collect(items, token_mode="buffered"))
+    texts = [e.get("content") for e in out if e["type"] == "token"]
+    assert texts[0] == "草稿正文"
+    assert summary in texts
+    assert out[-2]["type"] == "interrupt"
+    assert out[-1]["interrupted"] is True
+
+
+def test_interrupt_does_not_duplicate_summary():
+    summary = _summary_text()
+    items = [
+        _msg(
+            AIMessage(content=summary),
+            {"langgraph_checkpoint_ns": "", "langgraph_node": "model"},
+        ),
+        _vals(
+            {
+                "messages": [AIMessage(content=summary)],
+                "__interrupt__": (_interrupt(_batched()),),
+            }
+        ),
+    ]
+    out = _run(_collect(items, token_mode="stream"))
+    texts = [e.get("content") for e in out if e["type"] == "token"]
+    assert texts.count(summary) == 1
+
+
+def test_parent_and_subgraph_same_id_one_interrupt():
+    payload = _batched()
+    items = [
+        _vals(
+            {"__interrupt__": (_interrupt(payload, "same"),)},
+            namespace=("tools:abc",),
+        ),
+        _vals({"__interrupt__": (_interrupt(payload, "same"),)}, namespace=()),
+    ]
+    out = _run(_collect(items))
+    assert sum(1 for e in out if e["type"] == "interrupt") == 1
+
+
+def test_interrupt_without_model_text_uses_args_summary():
+    items = [_vals({"__interrupt__": (_interrupt(_batched()),)})]
+    out = _run(_collect(items))
+    token = next(e for e in out if e["type"] == "token")
+    for needle in ("实验室 ID", "日期", "人数", "确认办理吗"):
+        assert needle in token["content"]
+
+
+def test_interrupt_edit_filtered():
+    items = [
+        _vals(
+            {
+                "__interrupt__": (
+                    _interrupt(_batched(allowed=("approve", "reject", "edit"))),
+                )
+            }
+        )
+    ]
+    out = _run(_collect(items))
+    frame = next(e for e in out if e["type"] == "interrupt")
+    assert frame["allowed_decisions"] == ["approve", "reject"]
+
+
+def test_multiple_actions_reject_only_stream():
+    payload = {
+        "action_requests": [
+            {"name": "reservation_cancel", "args": {"reservation_id": 1}},
+            {"name": "reservation_check_in", "args": {"reservation_id": 2}},
+        ],
+        "review_configs": [],
+    }
+    out = _run(_collect([_vals({"__interrupt__": (_interrupt(payload),)})]))
+    frame = next(e for e in out if e["type"] == "interrupt")
+    assert frame["interrupt_type"] == "multiple"
+    assert frame["allowed_decisions"] == ["reject"]
+
+
+def test_unknown_payload_reject_only_stream():
+    out = _run(_collect([_vals({"__interrupt__": (_interrupt({}),)})]))
+    frame = next(e for e in out if e["type"] == "interrupt")
+    assert frame["interrupt_type"] == "unknown"
+    assert frame["allowed_decisions"] == ["reject"]
+
+
+def test_interrupt_frame_has_no_description():
+    payload = _batched()
+    payload["action_requests"][0]["description"] = "SECRET_DESC"
+    out = _run(_collect([_vals({"__interrupt__": (_interrupt(payload),)})]))
+    blob = json.dumps(out, ensure_ascii=False)
+    assert "SECRET_DESC" not in blob
+    frame = next(e for e in out if e["type"] == "interrupt")
+    assert "description" not in frame
+
+
+def test_interrupt_one_write_start():
+    trace = _trace()
+    items = [
+        _msg(_tool_call("reservation_create", "c1", {"lab_id": 4})),
+        _vals({"__interrupt__": (_interrupt(_batched()),)}),
+    ]
+    out = _run(_collect(items, trace=trace))
+    assert any(e["type"] == "tool_start" for e in out)
+    assert not any(e["type"] == "tool_result" for e in out)
+    assert out[-1]["interrupted"] is True
+    call = trace.record()["tool_calls"][0]
+    assert call["status"] == "pending_approval"
+
+
+def test_interrupt_no_empty_answer():
+    out = _run(_collect([_vals({"__interrupt__": (_interrupt(_batched()),)})]))
+    assert out[-1] == {"type": "done", "thread_id": "tid-1", "interrupted": True}
+    assert not any(e.get("error_code") == "EMPTY_ANSWER" for e in out)
+
+
+def test_write_success_no_final_text_fallback():
+    items = [
+        _msg(_tool_call("reservation_create", "c1")),
+        _msg(
+            _tool_result(
+                "reservation_create",
+                "c1",
+                json.dumps(
+                    {"ok": True, "id": 12, "status_text": "待审核"},
+                    ensure_ascii=False,
+                ),
+            )
+        ),
+    ]
+    out = _run(_collect(items))
+    texts = [e.get("content") for e in out if e["type"] == "token"]
+    assert any("已提交预约" in (t or "") for t in texts)
+    assert out[-1]["interrupted"] is False
+
+
+def test_write_unknown_no_final_text_fallback():
+    items = [
+        _msg(_tool_call("reservation_create", "c1")),
+        _msg(
+            _tool_result(
+                "reservation_create",
+                "c1",
+                json.dumps(
+                    {"ok": False, "error_code": "WRITE_RESULT_UNKNOWN"},
+                    ensure_ascii=False,
+                ),
+            )
+        ),
+    ]
+    out = _run(_collect(items))
+    texts = [e.get("content") for e in out if e["type"] == "token"]
+    assert any("结果未知" in (t or "") for t in texts)
+    assert all("成功" not in (t or "") for t in texts)
+    assert out[-1]["interrupted"] is False
+
+
+def test_write_business_error_no_final_text_fallback():
+    items = [
+        _msg(_tool_call("reservation_create", "c1")),
+        _msg(
+            _tool_result(
+                "reservation_create",
+                "c1",
+                json.dumps(
+                    {"error_code": "BUSINESS_ERROR", "message": "时段冲突"},
+                    ensure_ascii=False,
+                ),
+            )
+        ),
+    ]
+    out = _run(_collect(items))
+    texts = [e.get("content") for e in out if e["type"] == "token"]
+    assert any("操作未成功" in (t or "") and "时段冲突" in (t or "") for t in texts)
+
+
+def test_fatal_auth_before_interrupt_has_no_done():
+    err = json.dumps(
+        {"error_code": "AUTH_EXPIRED", "message": "过期"}, ensure_ascii=False
+    )
+    items = [
+        _msg(_tool_result("lab_list", "c1", err)),
+        _vals({"__interrupt__": (_interrupt(_batched()),)}),
+    ]
+    out = _run(_collect(items))
+    assert out[-1]["type"] == "error"
+    assert out[-1]["error_code"] == "AUTH_EXPIRED"
+    assert not any(e["type"] == "done" for e in out)
+
+
+class _ResumeAgent:
+    def __init__(self, snapshot, events):
+        self.snapshot = snapshot
+        self.events = events
+        self.inputs = None
+        self.astream_called = False
+
+    async def aget_state(self, config):
+        return self.snapshot
+
+    async def astream(self, inputs, **kwargs):
+        self.astream_called = True
+        self.inputs = inputs
+        for item in self.events:
+            yield item
+
+
+def _pending_ni(**kwargs):
+    defaults = dict(
+        interrupt_id="int-1",
+        mode="batched",
+        interrupt_type="reservation_create",
+        action_names=("reservation_create",),
+        action_count=1,
+        allowed_decisions=("approve", "reject"),
+        summary="请核对",
+        summary_synthesized=True,
+        created_at=datetime.now(timezone.utc),
+    )
+    defaults.update(kwargs)
+    return NormalizedInterrupt(**defaults)
+
+
+async def _stream_reply(agent, **kwargs):
+    out = []
+    async for item in sa.stream_agent_reply(
+        agent,
+        [ChatMessage(role="user", content="hi")],
+        thread_id="tid-1",
+        checkpoint_key="1:tid-1",
+        **kwargs,
+    ):
+        out.append(item)
+    return out
+
+
+def test_resume_approve_builds_command():
+    from langgraph.types import Command
+
+    agent = _ResumeAgent(
+        SimpleNamespace(values={}, interrupts=(), created_at=None),
+        [_vals({"messages": [AIMessage(content="已提交")]} )],
+    )
+    out = _run(
+        _stream_reply(
+            agent,
+            resume=ResumeDecision(type="approve"),
+            pending=_pending_ni(),
+            today=datetime.now().astimezone().date().isoformat(),
+        )
+    )
+    assert isinstance(agent.inputs, Command)
+    assert agent.inputs.resume == {"decisions": [{"type": "approve"}]}
+    assert out[-1] == {"type": "done", "thread_id": "tid-1", "interrupted": False}
+
+
+def test_resume_reject_builds_command():
+    from langgraph.types import Command
+
+    agent = _ResumeAgent(
+        SimpleNamespace(values={}, interrupts=(), created_at=None),
+        [_vals({"messages": [AIMessage(content="已取消")]})],
+    )
+    out = _run(
+        _stream_reply(
+            agent,
+            resume=ResumeDecision(type="reject", message="不要了"),
+            pending=_pending_ni(),
+            today=datetime.now().astimezone().date().isoformat(),
+        )
+    )
+    assert isinstance(agent.inputs, Command)
+    assert agent.inputs.resume == {
+        "decisions": [{"type": "reject", "message": "不要了"}]
+    }
+
+
+def test_resume_edit_rejected():
+    agent = _ResumeAgent(
+        SimpleNamespace(values={}, interrupts=(), created_at=None), []
+    )
+    out = _run(
+        _stream_reply(
+            agent,
+            resume=ResumeDecision(type="edit", args={"lab_id": 2}),
+            pending=_pending_ni(),
+            today=datetime.now().astimezone().date().isoformat(),
+        )
+    )
+    assert out[-1]["error_code"] == "DECISION_NOT_ALLOWED"
+    assert agent.astream_called is False
+
+
+def test_resume_expired():
+    agent = _ResumeAgent(
+        SimpleNamespace(values={}, interrupts=(), created_at=None), []
+    )
+    out = _run(
+        _stream_reply(
+            agent,
+            resume=ResumeDecision(type="approve"),
+            pending=_pending_ni(
+                created_at=datetime.now(timezone.utc) - timedelta(days=1)
+            ),
+            today=datetime.now().astimezone().date().isoformat(),
+        )
+    )
+    assert out[-1]["error_code"] == "INTERRUPT_EXPIRED"
+    assert agent.astream_called is False
+
+
+def test_resume_no_pending():
+    agent = _ResumeAgent(
+        SimpleNamespace(values={}, interrupts=(), created_at=None), []
+    )
+    out = _run(
+        _stream_reply(
+            agent,
+            resume=ResumeDecision(type="approve"),
+            pending=None,
+            today=datetime.now().astimezone().date().isoformat(),
+        )
+    )
+    assert out[-1]["error_code"] == "NO_PENDING_INTERRUPT"
+
+
+def test_normal_message_on_pending():
+    payload = _batched()
+    snap = SimpleNamespace(
+        values={"messages": [AIMessage(content="x")]},
+        interrupts=(_interrupt(payload),),
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+    agent = _ResumeAgent(snap, [])
+    out = _run(
+        _stream_reply(
+            agent,
+            resume=None,
+            today=datetime.now().astimezone().date().isoformat(),
+        )
+    )
+    assert out[-1]["error_code"] == "PENDING_INTERRUPT"
+    assert agent.astream_called is False
+
+
+def test_resume_per_call_shape():
+    from langgraph.types import Command
+
+    agent = _ResumeAgent(
+        SimpleNamespace(values={}, interrupts=(), created_at=None),
+        [_vals({"messages": [AIMessage(content="ok")]})],
+    )
+    _run(
+        _stream_reply(
+            agent,
+            resume=ResumeDecision(type="approve"),
+            pending=_pending_ni(mode="per_call", interrupt_id="abc"),
+            today=datetime.now().astimezone().date().isoformat(),
+        )
+    )
+    assert isinstance(agent.inputs, Command)
+    assert agent.inputs.resume == {"abc": {"type": "approve"}}

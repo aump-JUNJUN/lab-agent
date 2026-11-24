@@ -203,3 +203,67 @@ def test_default_dir_not_uploads(monkeypatch):
     reset_trace_writer()
     writer = TraceWriter.from_env()
     assert "uploads" not in str(writer._dir).replace("\\", "/").split("/")
+
+
+def test_turn_kind_message_default():
+    rec = _trace().record()
+    assert rec["turn_kind"] == "message"
+    assert rec["resume"] is None
+
+
+def test_turn_kind_resume_no_message_text():
+    from app.schemas.ai import ResumeDecision
+
+    trace = _trace()
+    trace.mark_turn("resume", ResumeDecision(type="reject", message="改成 3 人"))
+    rec = trace.record()
+    assert rec["resume"]["type"] == "reject"
+    assert rec["resume"]["has_message"] is True
+    assert rec["resume"]["args_keys"] == []
+    blob = json.dumps(rec, ensure_ascii=False)
+    assert "改成 3 人" not in blob
+
+
+def test_mark_interrupt_and_finish():
+    trace = _trace()
+    trace.mark_interrupt("reservation_create", ["approve", "reject"])
+    trace.finish("interrupted")
+    rec = trace.record()
+    assert rec["outcome"] == "interrupted"
+    assert rec["error"] is None
+    assert rec["interrupted"] is True
+    assert rec["interrupt_type"] == "reservation_create"
+    assert "awaiting_confirmation" in rec["phase_events"]
+
+
+def test_interrupt_keeps_write_tool_pending():
+    trace = _trace()
+    trace.tool_start("reservation_create", "w1", {"lab_id": 1})
+    trace.tool_start("lab_list", "r1", {})
+    trace.mark_interrupt("reservation_create", ["approve", "reject"])
+    trace.finish("interrupted")
+    by_name = {c["name"]: c["status"] for c in trace.record()["tool_calls"]}
+    assert by_name["reservation_create"] == "pending_approval"
+    assert by_name["lab_list"] == "aborted"
+
+
+def test_write_fallback_flag():
+    trace = _trace()
+    trace.mark_write_fallback()
+    assert trace.record()["write_fallback"] is True
+
+
+def test_finish_interrupted_idempotent():
+    trace = _trace()
+    trace.finish("interrupted")
+    trace.finish("success")
+    assert trace.record()["outcome"] == "interrupted"
+
+
+def test_record_has_no_summary():
+    trace = _trace()
+    trace.mark_interrupt("reservation_create", ["approve", "reject"])
+    rec = trace.record()
+    assert "summary" not in rec
+    blob = json.dumps(rec, ensure_ascii=False)
+    assert "请核对预约" not in blob

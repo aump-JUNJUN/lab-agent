@@ -216,6 +216,7 @@ class TurnTrace:
         self._interrupt_type = interrupt_type
         self._interrupted = True
         self._allowed = list(allowed)
+        self._phase("awaiting_confirmation")
 
     def mark_write_fallback(self) -> None:
         self._write_fallback = True
@@ -247,6 +248,7 @@ class TurnTrace:
         elif outcome == "interrupted":
             self._interrupted = True
             self._error = None
+            self._phase("awaiting_confirmation")
         elif error_code or message:
             self._error = {
                 "code": error_code or "AGENT_RUNTIME_ERROR",
