@@ -39,6 +39,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage
 
+from app.config import settings
 from app.schemas.ai import ChatMessage
 from harness_engineering.api_view.harness_frames import (
     HarnessCursor,
@@ -271,11 +272,20 @@ class _Baseline:
     message_count: int = 0
     phase: str | None = None
     todos: tuple[dict, ...] = ()
+    interrupted: bool = False
+    interrupt: Any = None
+
+
+def _parse_snapshot_ts(raw: Any):
+    from harness_engineering.api_view.interrupts import parse_checkpoint_ts
+
+    return parse_checkpoint_ts(raw)
 
 
 async def _load_baseline(agent: Any, config: dict) -> _Baseline:
     """读合并后的图状态。失败不退回全量输入，避免把「没读到」当成「没有历史」。"""
     from harness_engineering.api_view.checkpointer import CheckpointUnavailable
+    from harness_engineering.api_view.interrupts import normalize_interrupts
 
     try:
         snapshot = await agent.aget_state(config)
@@ -283,17 +293,28 @@ async def _load_baseline(agent: Any, config: dict) -> _Baseline:
         raise CheckpointUnavailable("读取会话状态失败") from exc
 
     values = getattr(snapshot, "values", None) or {}
-    if not isinstance(values, dict) or not values:
+    if not isinstance(values, dict):
+        values = {}
+    interrupts = getattr(snapshot, "interrupts", ()) or ()
+    created_at = _parse_snapshot_ts(getattr(snapshot, "created_at", None))
+    normalized = normalize_interrupts(
+        list(interrupts),
+        messages=values.get("messages") or (),
+        created_at=created_at,
+    )
+    if not values and normalized is None:
         return _Baseline()
 
     messages = values.get("messages") or []
     phase = values.get("phase")
     todos = values.get("todos")
     return _Baseline(
-        exists=True,
+        exists=bool(values) or normalized is not None,
         message_count=len(messages),
         phase=phase if isinstance(phase, str) else None,
         todos=tuple(todos) if isinstance(todos, list) else (),
+        interrupted=normalized is not None,
+        interrupt=normalized,
     )
 
 
@@ -308,7 +329,7 @@ async def adapt_graph_stream(
     trace: TurnTrace | None = None,
     rubric: str | None = None,
 ) -> AsyncIterator[dict]:
-    """把 astream(messages+values) 映射成前端 SSE dict（不含 data: 前缀）。
+    """把 astream(messages+values) 映射成前端 SSE dict（不含 data: 前缀）。将机器语言→人类语言
 
     入参 stream 的每一项先拆成 (namespace, mode, chunk)：
       - values：整份 state。主图用来推 phase / todo_update，并记住最终正文备补发。
@@ -339,6 +360,10 @@ async def adapt_graph_stream(
     emitted_token = False  # 本轮有没有推过正文；没有则最后要补发或报 EMPTY_ANSWER
     buffered_text = ""
     final_text = ""
+    emitted_text = ""
+    interrupted = False
+    seen_interrupt_ids: set[str] = set()
+    write_events: list[dict] = []
     seen_tool_starts: set[str] = set()  # 同一 call_id 的「开始」只发一次
 
     try:
@@ -346,8 +371,65 @@ async def adapt_graph_stream(
             async for raw in events:
                 namespace, mode, chunk = unpack_stream_item(raw)
 
-                # values：主图状态。变化才推 phase / todo；记下最终正文，流式漏字时补发。
+                # values：整份 state。先看有没有 __interrupt__；没有再走 phase/todo/正文。
                 if mode == "values":
+                    if isinstance(chunk, dict):
+                        from harness_engineering.api_view.interrupts import (
+                            fresh_interrupts,
+                            interrupt_items_from_chunk,
+                            normalize_interrupts,
+                        )
+
+                        # —— L2.5：图在写入前停住时，values 里会带 __interrupt__ ——
+                        # 目标事件顺序：已有正文 → 确认摘要 token → interrupt →（循环外）done
+                        # 父图/子图可能各推一帧，用 Interrupt.id 去重，本轮只认第一次。
+                        fresh = fresh_interrupts(
+                            interrupt_items_from_chunk(chunk), seen_interrupt_ids
+                        )
+                        if fresh:
+                            # 同一轮已经发过 interrupt 就忽略后续，避免重复确认卡。
+                            if interrupted:
+                                logger.warning(
+                                    "extra interrupt ignored thread=%s", thread_id
+                                )
+                                continue
+
+                            # 收成对外形态：摘要、允许的决定等；不把框架原始 payload 甩给前端。
+                            normalized = normalize_interrupts(
+                                fresh, messages=chunk.get("messages") or ()
+                            )
+                            if normalized is not None:
+                                # buffered 模式正文还攒着：中断前必须先吐出去，否则旧前端只看到卡死。
+                                if token_mode == "buffered" and buffered_text:
+                                    emitted_text += buffered_text
+                                    emitted_token = True
+                                    if trace is not None:
+                                        trace.mark_token()
+                                    yield {"type": "token", "content": buffered_text}
+                                    buffered_text = ""
+
+                                # 摘要再当一条 token：旧前端不认 interrupt，至少能看见核对文案。
+                                # 若前面已经流过相同开头，就不再重复发。
+                                summary = normalized.summary
+                                head = summary.strip()[:60]
+                                if summary and head and head not in emitted_text:
+                                    emitted_text += summary
+                                    emitted_token = True
+                                    if trace is not None:
+                                        trace.mark_token()
+                                    yield {"type": "token", "content": summary}
+                                if trace is not None:
+                                    trace.mark_interrupt(
+                                        normalized.interrupt_type,
+                                        list(normalized.allowed_decisions),
+                                    )
+                                interrupted = True
+
+                                # 真正的确认帧；前端有确认卡时靠这个画按钮。
+                                yield normalized.to_frame()
+                            # 本条 values 已按中断处理完，不再当普通 phase/todo 往下走。
+                            continue
+                    # 无中断：子图 values 丢掉；主图推 phase/todo，并记下最终正文备补发。
                     if namespace_is_subgraph(namespace):
                         continue
                     if isinstance(chunk, dict):
@@ -381,6 +463,7 @@ async def adapt_graph_stream(
                         if text:
                             if token_mode == "stream":
                                 emitted_token = True
+                                emitted_text += text
                                 if trace is not None:
                                     trace.mark_token()
                                 yield {"type": "token", "content": text}
@@ -448,6 +531,17 @@ async def adapt_graph_stream(
                         "tool_call_id": call_id,
                         "preview": preview,
                     }
+                    from harness_engineering.agent.tool_contract import WRITE_TOOLS
+
+                    if name in WRITE_TOOLS:
+                        write_events.append(
+                            {
+                                "name": name,
+                                "ok": ok,
+                                "error_code": error_code,
+                                "src": src,
+                            }
+                        )
                     if error_code in _FATAL_AUTH:
                         if on_auth_expired:
                             on_auth_expired()
@@ -459,16 +553,36 @@ async def adapt_graph_stream(
         if token_mode == "buffered":
             # 有 rubric 时优先最后一条最终回答，避免草稿和修订拼在一起。
             text = (final_text or buffered_text) if rubric else (buffered_text or final_text)
-            if text:
+            if text and not interrupted:
                 emitted_token = True
+                emitted_text += text
                 if trace is not None:
                     trace.mark_token()
                 yield {"type": "token", "content": text}
-        elif not emitted_token and final_text:
+        elif not emitted_token and final_text and not interrupted:
             emitted_token = True
+            emitted_text += final_text
             if trace is not None:
                 trace.mark_token()
             yield {"type": "token", "content": final_text}
+
+        if interrupted:
+            if trace is not None:
+                trace.finish("interrupted")
+            await _flush_trace(trace)
+            yield {"type": "done", "thread_id": thread_id, "interrupted": True}
+            return
+
+        if not emitted_token:
+            from harness_engineering.api_view.interrupts import write_fallback_text
+
+            fallback = write_fallback_text(write_events)
+            if fallback:
+                emitted_token = True
+                if trace is not None:
+                    trace.mark_token()
+                    trace.mark_write_fallback()
+                yield {"type": "token", "content": fallback}
 
         # 仍然没有任何正文：整轮算没答上，只推 EMPTY_ANSWER，不推 done。
         if not emitted_token:
@@ -481,7 +595,7 @@ async def adapt_graph_stream(
         if trace is not None:
             trace.finish("success")
         await _flush_trace(trace)
-        yield {"type": "done", "thread_id": thread_id}
+        yield {"type": "done", "thread_id": thread_id, "interrupted": False}
 
     except _StopStream as stop:
         # 致命工具错误：先落 trace，再只推 error（不推 done）
@@ -515,11 +629,14 @@ async def stream_agent_reply(
     *,
     thread_id: str,
     checkpoint_key: str | None = None,
+    resume: Any = None,
     token_mode: Literal["stream", "buffered"] = "stream",
     main_nodes: set[str] | None = None,
     on_auth_expired: Callable[[], None] | None = None,
     trace: TurnTrace | None = None,
     rubric: str | None = None,
+    today: str | None = None,
+    pending: Any = None,
 ) -> AsyncIterator[dict]:
     """给 ai.py 用的入口：一次 astream(messages+values) → 前端事件。
 
@@ -541,13 +658,80 @@ async def stream_agent_reply(
     )
     # 有历史只追加最后一条，避免全量消息在 checkpoint 后面再贴一遍。
     # 没有历史仍发全量：旧前端不回传 thread_id，每轮都是新 thread。
-    # checkpointer 开着只是「有机会去读 baseline」；exists 才表示「历史上真有东西，别再整包贴一遍」
-    # 例如：thread 的第一轮（checkpoint 里还没有 values）→ exists=False → input_messages = messages，整包喂进去。
-    input_messages = messages[-1:] if baseline.exists else messages
-    inputs = {"messages": _to_lc_messages(input_messages)}
-    # 没有 rubric 时不写这个键，保持原来的流式行为。
-    if rubric:
-        inputs["rubric"] = rubric
+    """
+    再次校验的内容：
+
+    1. 有没有 checkpointer / config
+    config is None → CHECKPOINTER_UNAVAILABLE
+    没有存档配置就无法从断点恢复。
+
+    2. 有没有待确认的暂停
+    优先用 baseline.interrupt，否则用路由传来的 pending。
+    都没有 → NO_PENDING_INTERRUPT。
+
+    3. 暂停过没过期
+    interrupt_expired(...)
+    过期 → INTERRUPT_EXPIRED。
+
+    4. 这个决定允不允许
+    resume.type == "edit" → 不行
+    或 type 不在 pending.allowed_decisions 里 → 不行
+    → DECISION_NOT_ALLOWED
+    """
+    if resume is not None:
+        from datetime import datetime, timezone
+
+        from app.utils.datetime_utils import today_str
+        from harness_engineering.api_view.interrupts import (
+            interrupt_expired,
+            to_langgraph_resume,
+        )
+
+        def _stop(code: str):
+            if trace is not None:
+                trace.finish("error", code, code)
+            return {"type": "error", "error_code": code}
+
+        if config is None:
+            yield _stop("CHECKPOINTER_UNAVAILABLE")
+            return
+        held = baseline.interrupt if baseline.interrupted else pending
+        if held is None:
+            yield _stop("NO_PENDING_INTERRUPT")
+            return
+        pending = held
+        if interrupt_expired(
+            pending,
+            now=datetime.now(timezone.utc),
+            today=today or today_str(),
+            ttl_seconds=settings.LAB_AGENT_INTERRUPT_TTL_SECONDS,
+        ):
+            yield _stop("INTERRUPT_EXPIRED")
+            return
+        if resume.type == "edit" or resume.type not in pending.allowed_decisions:
+            yield _stop("DECISION_NOT_ALLOWED")
+            return
+
+
+        from langgraph.types import Command
+        inputs = Command(
+            resume=to_langgraph_resume(
+                resume,
+                mode=pending.mode,
+                interrupt_id=pending.interrupt_id,
+                action_count=pending.action_count,
+            )
+        )
+    else:
+        if baseline.interrupted:
+            if trace is not None:
+                trace.finish("error", "PENDING_INTERRUPT", "PENDING_INTERRUPT")
+            yield {"type": "error", "error_code": "PENDING_INTERRUPT"}
+            return
+        input_messages = messages[-1:] if baseline.exists else messages
+        inputs = {"messages": _to_lc_messages(input_messages)}
+        if rubric:
+            inputs["rubric"] = rubric
     astream_kwargs: dict[str, Any] = {
         "stream_mode": ["messages", "values"],
         "subgraphs": True,
@@ -555,6 +739,8 @@ async def stream_agent_reply(
     # 不传 config=None：L1 的假 Agent 只接受原来的参数。
     if config is not None:
         astream_kwargs["config"] = config
+
+
     graph_stream = agent.astream(inputs, **astream_kwargs)  #这仅仅是一种输出方式内容
     async for item in adapt_graph_stream(
         graph_stream,

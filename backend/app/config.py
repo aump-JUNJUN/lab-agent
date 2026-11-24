@@ -32,8 +32,10 @@ class Settings(BaseSettings):
     LAB_AGENT_CHECKPOINTER_BACKEND: str = "sqlite"
     # 相对 backend/；也可写绝对路径。
     LAB_AGENT_CHECKPOINTER_PATH: str = "data/agent/checkpoints.sqlite"
-    # L2.4/L2.5 的中断有效期。L2.3 只落配置，不执行清理。
+    # L2.4/L2.5 的中断有效期。到点或跨天后不再恢复。
     LAB_AGENT_INTERRUPT_TTL_SECONDS: int = 900
+    # 同一 thread 已有请求在跑时，等多久再回 THREAD_BUSY。
+    LAB_AGENT_THREAD_LOCK_TIMEOUT_SECONDS: float = 5
 
     @property
     def checkpointer_enabled(self) -> bool:

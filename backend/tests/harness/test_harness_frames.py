@@ -103,7 +103,7 @@ def test_subgraph_values_ignored():
     phases = [item for item in out if item["type"] == "phase"]
     assert phases == [{"type": "phase", "phase": "planning", "label": "规划中"}]
     assert not any(item["type"] == "todo_update" for item in out)
-    assert out[-1] == {"type": "done", "thread_id": "tid-1"}
+    assert out[-1] == {"type": "done", "thread_id": "tid-1", "interrupted": False}
 
 
 def test_subgraph_tool_still_visible_and_phase_before_token():
@@ -187,7 +187,7 @@ def test_stream_agent_reply_uses_astream():
     )
     assert out[0] == {"type": "phase", "phase": "executing", "label": "执行中"}
     assert {"type": "token", "content": "你好"} in out
-    assert out[-1] == {"type": "done", "thread_id": "tid-9"}
+    assert out[-1] == {"type": "done", "thread_id": "tid-9", "interrupted": False}
 
 
 async def _collect_reply(agent):

@@ -144,6 +144,11 @@ class TurnTrace:
         self._tools: list[_ToolCall] = []
         self._by_run: dict[str, _ToolCall] = {}  # run_id → 同一次工具的 start/end 配上
         self._token_emitted = False
+        self._turn_kind = "message"
+        self._resume: dict[str, Any] | None = None
+        self._interrupt_type: str | None = None
+        self._interrupted = False
+        self._write_fallback = False
 
     def _phase(self, name: str) -> None:
         """阶段只追加新名字，连续重复的不记。顺序来自可观察事件，不读中间件 state。"""
@@ -194,6 +199,27 @@ class TurnTrace:
         call.result_preview = safe_preview(result, PREVIEW_RESULT)
         call.error_code = error_code
 
+    def mark_turn(self, kind: str, resume: Any = None) -> None:
+        """记下这一轮是普通消息还是恢复。resume 只留类型和有没有附言，不留正文。"""
+        self._turn_kind = kind
+        if resume is None:
+            self._resume = None
+            return
+        args = getattr(resume, "args", None) or {}
+        self._resume = {
+            "type": getattr(resume, "type", ""),
+            "has_message": bool(getattr(resume, "message", None)),
+            "args_keys": sorted(str(key) for key in args)[:20],
+        }
+
+    def mark_interrupt(self, interrupt_type: str, allowed: list[str]) -> None:
+        self._interrupt_type = interrupt_type
+        self._interrupted = True
+        self._allowed = list(allowed)
+
+    def mark_write_fallback(self) -> None:
+        self._write_fallback = True
+
     def mark_token(self) -> None:
         """主图真的吐出正文时调用。只记「有没有、第一次在第几毫秒」，不记正文。"""
         if self._first_token_at is None:
@@ -218,12 +244,22 @@ class TurnTrace:
         if outcome == "success":
             self._phase("result")
             self._error = None
+        elif outcome == "interrupted":
+            self._interrupted = True
+            self._error = None
         elif error_code or message:
             self._error = {
                 "code": error_code or "AGENT_RUNTIME_ERROR",
                 "message": safe_preview(message or "", PREVIEW_ERROR),
             }
-        if outcome != "success":
+        if outcome == "interrupted":
+            from harness_engineering.agent.tool_contract import WRITE_TOOLS
+
+            for call in self._tools:
+                if call.status != "running":
+                    continue
+                call.status = "pending_approval" if call.name in WRITE_TOOLS else "aborted"
+        elif outcome != "success":
             for call in self._tools:
                 if call.status == "running":
                     call.status = "aborted"
@@ -271,6 +307,11 @@ class TurnTrace:
             "duration_ms": duration_ms,
             "first_token_ms": first_token_ms,
             "token_emitted": self._token_emitted,
+            "turn_kind": self._turn_kind,
+            "resume": self._resume,
+            "interrupt_type": self._interrupt_type,
+            "interrupted": self._interrupted,
+            "write_fallback": self._write_fallback,
         }
 
     async def flush(self) -> None:

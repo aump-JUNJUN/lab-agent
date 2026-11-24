@@ -36,6 +36,7 @@ class _TestSettings:
         self.LAB_AGENT_CHECKPOINTER_BACKEND = "sqlite"
         self.LAB_AGENT_CHECKPOINTER_PATH = "data/agent/checkpoints.sqlite"
         self.LAB_AGENT_INTERRUPT_TTL_SECONDS = 900
+        self.LAB_AGENT_THREAD_LOCK_TIMEOUT_SECONDS = 5
 
     @property
     def checkpointer_enabled(self) -> bool:

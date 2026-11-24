@@ -198,6 +198,18 @@ async def close_checkpointer() -> None:
     logger.info("checkpointer closed")
 
 
+async def load_checkpoint_tuple(key: str) -> Any | None:
+    """按内部 key 读最新 checkpoint。关开关时返回 None；读失败抛 CheckpointUnavailable。"""
+    saver = get_checkpointer()
+    if saver is None:
+        return None
+    try:
+        # aget_tuple：直接问 saver，拿到原始 checkpoint 元组（含 pending_writes）
+        return await saver.aget_tuple({"configurable": {"thread_id": key}})
+    except Exception as exc:
+        raise CheckpointUnavailable("读取会话存档失败") from exc
+
+
 async def delete_thread(key: str) -> None:
     """按内部 key 删一条 thread 的全部 checkpoint。
 

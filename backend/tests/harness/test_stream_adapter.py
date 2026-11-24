@@ -54,7 +54,7 @@ def test_main_token_stream_and_done():
     ]
     out = _run(_collect(items, token_mode="stream"))
     assert out[0] == {"type": "token", "content": "你好"}
-    assert out[-1] == {"type": "done", "thread_id": "tid-1"}
+    assert out[-1] == {"type": "done", "thread_id": "tid-1", "interrupted": False}
 
 
 def test_subgraph_token_dropped():
@@ -351,7 +351,7 @@ def test_trace_none_same_as_default():
     plain = _run(_collect(items))
     explicit = _run(_collect(items, trace=None))
     assert plain == explicit
-    assert plain[-1] == {"type": "done", "thread_id": "tid-1"}
+    assert plain[-1] == {"type": "done", "thread_id": "tid-1", "interrupted": False}
 
 
 def test_trace_write_failure_does_not_stop_sse():
@@ -501,7 +501,7 @@ def test_no_checkpoint_key_keeps_full_input():
     out = _run(collect())
     assert "config" not in agent.kwargs
     assert len(agent.inputs["messages"]) == 3
-    assert out[-1] == {"type": "done", "thread_id": "public-id"}
+    assert out[-1] == {"type": "done", "thread_id": "public-id", "interrupted": False}
 
 
 def test_empty_checkpoint_still_sends_full_history():
