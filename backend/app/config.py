@@ -23,8 +23,10 @@ class Settings(BaseSettings):
     # processing 超过该秒数视为进程中断，可被同 key 请求接管。
     # 超过之后，认为上一次已经中断了。这次把原来那一行接过来，刷新它的更新时间，然后重新做创建。账本还是同一行，不会变成两行。
     LAB_AGENT_IDEMPOTENCY_PROCESSING_STALE_SECONDS: int = 300
-    # L2.3：写开关。这一层只用来要求 checkpointer；L2.4 才挂写工具。
+    # L2.3：写开关。L2.4 打开后装配 clerk；HTTP 仍要再开 WRITE_HTTP。
     LAB_AGENT_WRITE_ENABLED: bool = False
+    # L2.4：SSE 还不认识 interrupt。默认 false，写模式只能直调 Agent。
+    LAB_AGENT_WRITE_HTTP_ENABLED: bool = False
     # 未设置时跟随写开关。显式 true/false 可单独开关。不要写成空字符串。
     LAB_AGENT_CHECKPOINTER_ENABLED: bool | None = None
     LAB_AGENT_CHECKPOINTER_BACKEND: str = "sqlite"

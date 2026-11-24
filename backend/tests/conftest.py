@@ -31,6 +31,7 @@ class _TestSettings:
         self.LAB_AGENT_IDEMPOTENCY_RETAIN_HOURS = 24
         self.LAB_AGENT_IDEMPOTENCY_PROCESSING_STALE_SECONDS = 300
         self.LAB_AGENT_WRITE_ENABLED = False
+        self.LAB_AGENT_WRITE_HTTP_ENABLED = False
         self.LAB_AGENT_CHECKPOINTER_ENABLED = None
         self.LAB_AGENT_CHECKPOINTER_BACKEND = "sqlite"
         self.LAB_AGENT_CHECKPOINTER_PATH = "data/agent/checkpoints.sqlite"

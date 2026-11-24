@@ -171,6 +171,30 @@ def test_switch_off_placeholder(db):
     assert "message" not in events[0]
 
 
+def test_write_channel_not_ready(db):
+    """写开关打开但 SSE 还不能恢复中断时，不进入 Agent。"""
+    settings.LAB_AGENT_ENABLED = True
+    settings.LAB_AGENT_WRITE_ENABLED = True
+    settings.LAB_AGENT_WRITE_HTTP_ENABLED = False
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    try:
+        with client.stream(
+            "POST",
+            "/api/ai/chat/stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"messages": [{"role": "user", "content": "帮我约"}]},
+        ) as res:
+            assert res.status_code == 200
+            body = "".join(res.iter_text())
+    finally:
+        settings.LAB_AGENT_ENABLED = False
+        settings.LAB_AGENT_WRITE_ENABLED = False
+    events = _parse_sse(body)
+    assert events == [{"type": "error", "error_code": "WRITE_CHANNEL_NOT_READY"}]
+
+
 def test_admin_rejected_with_403_json(db):
     """admin 在入口被拒：HTTP 200 + BusinessException code=403，不是 SSE。"""
     settings.LAB_AGENT_ENABLED = False

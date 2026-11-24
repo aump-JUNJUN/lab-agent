@@ -1,11 +1,13 @@
 """YAML 子 Agent 加载：精确工具名匹配 + 输出/委派契约。
 
-相对 ERP「非法配置跳过 / 工具名子串匹配」，L0 一律 fail closed：
-缺字段、重名、缺工具、非空 interrupt_on → AgentUnavailable。
+相对 ERP「非法配置跳过 / 工具名子串匹配」，缺字段、重名、缺工具一律失败。
+interrupt_on 只允许写开关打开时的 reservation-clerk；其他子 Agent 配了就失败。
+写开关关闭时跳过 clerk YAML，L1 不因为这份文件存在而不可用。
 """
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -16,16 +18,29 @@ from langchain.agents.middleware import (
 )
 from langchain_core.tools import BaseTool
 
-from ..config import SUBAGENT_MAX_MODEL_CALLS, SUBAGENT_MAX_TOOL_CALLS
+from ..config import (
+    CLERK_MAX_MODEL_CALLS,
+    CLERK_MAX_TOOL_CALLS,
+    SUBAGENT_MAX_MODEL_CALLS,
+    SUBAGENT_MAX_TOOL_CALLS,
+)
 from ..schema import AgentUnavailable
+from ..tool_contract import WRITE_TOOLS
+
+logger = logging.getLogger("lab_agent.agent.subagents")
+
+WRITE_SUBAGENTS = frozenset({"reservation-clerk"})
+ALLOWED_DECISIONS = frozenset({"approve", "reject", "edit"})
+CLERK_DECISIONS = frozenset({"approve", "reject"})
+_CLERK_FILE_STEM = "reservation_clerk"
 
 # configs/*.yaml，例如 lab_analyst.yaml
 CONFIGS_DIR = Path(__file__).parent / "configs"
 REQUIRED_FIELDS = ("name", "description", "system_prompt", "tools")
 
 
-def _validate_subagent_config(config: dict[str, Any]) -> None:
-    """校验必填字段；L0 不允许 interrupt_on（HITL 留给更后面的层）。"""
+def _validate_subagent_config(config: dict[str, Any], *, write_enabled: bool) -> None:
+    """校验必填字段。interrupt_on 的细项在 resolve 里再核一遍。"""
     missing = [f for f in REQUIRED_FIELDS if f not in config or not config[f]]
     if missing:
         raise AgentUnavailable("AGENT_NOT_READY", f"子 Agent 配置缺少必填字段：{missing}")
@@ -33,9 +48,22 @@ def _validate_subagent_config(config: dict[str, Any]) -> None:
         isinstance(t, str) and t for t in config["tools"]
     ):
         raise AgentUnavailable("AGENT_NOT_READY", "子 Agent tools 必须是非空字符串列表")
-    interrupt_on = config.get("interrupt_on")
-    if interrupt_on:
-        raise AgentUnavailable("AGENT_NOT_READY", "L0 不支持 interrupt_on")
+    raw = config.get("interrupt_on")
+    name = config["name"]
+    if not raw:
+        if write_enabled and name in WRITE_SUBAGENTS:
+            raise AgentUnavailable(
+                "AGENT_NOT_READY",
+                f"{name} 必须配置 interrupt_on",
+            )
+        return
+    if not write_enabled or name not in WRITE_SUBAGENTS:
+        raise AgentUnavailable(
+            "AGENT_NOT_READY",
+            f"子 Agent {name} 不允许配置 interrupt_on",
+        )
+    if not isinstance(raw, dict):
+        raise AgentUnavailable("AGENT_NOT_READY", "interrupt_on 必须是对象")
 
 
 def _get_output_format(config: dict[str, Any]) -> dict[str, Any] | None:
@@ -76,10 +104,10 @@ def build_output_contract_prompt(config: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def load_subagent_configs() -> list[dict[str, Any]]:
+def load_subagent_configs(write_enabled: bool = False) -> list[dict[str, Any]]:
     """
-    扫描 configs/*.yaml；任一文件非法或重名则整体失败。
-    一个YAML文件就对应一个子agent的配置，所以需要扫描所有YAML文件，并加载成一个列表，每个元素是一个字典，字典的key是YAML文件的名称，value是YAML文件的内容。
+    扫描 configs/*.yaml；只读配置非法或重名则整体失败。
+    不传 write_enabled 时按 L1：跳过 reservation-clerk，不因为它的 YAML 坏掉而不可用。
     """
     configs: list[dict[str, Any]] = []
     seen_names: set[str] = set()
@@ -93,16 +121,30 @@ def load_subagent_configs() -> list[dict[str, Any]]:
             with open(yaml_file, encoding="utf-8") as f:
                 config = yaml.safe_load(f)
         except Exception as exc:
+            if not write_enabled and yaml_file.stem == _CLERK_FILE_STEM:
+                logger.warning(
+                    "skip unreadable write subagent file=%s", yaml_file.name
+                )
+                continue
             raise AgentUnavailable(
                 "AGENT_NOT_READY", f"无法解析子 Agent 配置：{yaml_file.name}"
             ) from exc
 
         if not isinstance(config, dict):
+            if not write_enabled and yaml_file.stem == _CLERK_FILE_STEM:
+                logger.warning(
+                    "skip unreadable write subagent file=%s", yaml_file.name
+                )
+                continue
             raise AgentUnavailable(
                 "AGENT_NOT_READY", f"子 Agent 配置必须是对象：{yaml_file.name}"
             )
 
-        _validate_subagent_config(config)
+        if config.get("name") == "reservation-clerk" and not write_enabled:
+            logger.info("skip write subagent=reservation-clerk")
+            continue
+
+        _validate_subagent_config(config, write_enabled=write_enabled)
         name = config["name"]
         if name in seen_names:
             raise AgentUnavailable("AGENT_NOT_READY", f"子 Agent 名字重复：{name}")
@@ -112,9 +154,82 @@ def load_subagent_configs() -> list[dict[str, Any]]:
     return configs
 
 
+def _validate_interrupt_on(
+    config: dict[str, Any],
+    tool_names: set[str],
+    write_enabled: bool,
+) -> dict[str, dict]:
+    """
+    写工具调用前暂停的规则。clerk 必须正好盖住 4 个写工具，且只有 approve/reject。
+    _validate_interrupt_on 只在启动装配时校验 interrupt_on 配得合不合法。合法才放进 clerk 的子 Agent 字典；不合法就 AGENT_NOT_READY，这轮 Agent 不会造出来。学生对话进行到一半时，它不会再跑。
+    """
+    raw = config.get("interrupt_on")
+    name = config["name"]
+    if not raw:
+        if write_enabled and name in WRITE_SUBAGENTS:
+            raise AgentUnavailable(
+                "AGENT_NOT_READY",
+                f"{name} 必须配置 interrupt_on",
+            )
+        return {}
+
+    if not write_enabled or name not in WRITE_SUBAGENTS:
+        raise AgentUnavailable(
+            "AGENT_NOT_READY",
+            f"子 Agent {name} 不允许配置 interrupt_on",
+        )
+    if not isinstance(raw, dict):
+        raise AgentUnavailable("AGENT_NOT_READY", "interrupt_on 必须是对象")
+
+    unknown = set(raw) - set(tool_names)
+    if unknown:
+        raise AgentUnavailable(
+            "AGENT_NOT_READY",
+            f"interrupt_on 工具未挂载：{sorted(unknown)}",
+        )
+    non_write = set(raw) - WRITE_TOOLS
+    if non_write:
+        raise AgentUnavailable(
+            "AGENT_NOT_READY",
+            f"interrupt_on 只能配写工具：{sorted(non_write)}",
+        )
+
+    parsed: dict[str, dict] = {}
+    for tool_name, rule in raw.items():
+        if not isinstance(rule, dict):
+            raise AgentUnavailable(
+                "AGENT_NOT_READY", f"{tool_name} 的 interrupt_on 规则必须是对象"
+            )
+        decisions = rule.get("allowed_decisions") or []
+        if not isinstance(decisions, list) or not decisions:
+            raise AgentUnavailable(
+                "AGENT_NOT_READY", f"{tool_name} 缺少 allowed_decisions"
+            )
+        if not set(decisions) <= ALLOWED_DECISIONS:
+            raise AgentUnavailable(
+                "AGENT_NOT_READY", f"{tool_name} 的 allowed_decisions 非法"
+            )
+        if name == "reservation-clerk" and set(decisions) != CLERK_DECISIONS:
+            raise AgentUnavailable(
+                "AGENT_NOT_READY",
+                "reservation-clerk 只启用 approve/reject；edit 会立即执行",
+            )
+        parsed[tool_name] = {"allowed_decisions": list(decisions)}
+
+    if name == "reservation-clerk" and set(parsed) != WRITE_TOOLS:
+        raise AgentUnavailable(
+            "AGENT_NOT_READY",
+            "reservation-clerk 必须为全部写工具配置 interrupt_on："
+            f"缺={sorted(WRITE_TOOLS - set(parsed))}",
+        )
+    return parsed
+
+
 def resolve_subagents(
     configs: list[dict[str, Any]],
     mcp_tools: list[BaseTool],
+    *,
+    write_enabled: bool = False,
 ) -> list[dict[str, Any]]:
     """把 YAML 里的工具名精确映射成 MCP BaseTool，生成 create_deep_agent 用的 subagents。
 
@@ -135,26 +250,30 @@ def resolve_subagents(
         # dict.fromkeys：保序去重
         tools = [by_name[name] for name in dict.fromkeys(config["tools"])]
         system_prompt = config["system_prompt"] + build_output_contract_prompt(config)
+        tool_names = {tool.name for tool in tools}
+        interrupt_on = _validate_interrupt_on(config, tool_names, write_enabled)
+        is_clerk = config["name"] == "reservation-clerk"
 
         # 生成子agent的配置，用于create_deep_agent
-        subagents.append(
-            {
-                "name": config["name"],
-                "description": config["description"],
-                "system_prompt": system_prompt,
-                "tools": tools,
-                "middleware": [
-                    ModelCallLimitMiddleware(
-                        run_limit=SUBAGENT_MAX_MODEL_CALLS,
-                        exit_behavior="error",
-                    ),
-                    ToolCallLimitMiddleware(
-                        run_limit=SUBAGENT_MAX_TOOL_CALLS,
-                        exit_behavior="error",
-                    ),
-                ],
-            }
-        )
+        spec: dict[str, Any] = {
+            "name": config["name"],
+            "description": config["description"],
+            "system_prompt": system_prompt,
+            "tools": tools,
+            "middleware": [
+                ModelCallLimitMiddleware(
+                    run_limit=CLERK_MAX_MODEL_CALLS if is_clerk else SUBAGENT_MAX_MODEL_CALLS,
+                    exit_behavior="error",
+                ),
+                ToolCallLimitMiddleware(
+                    run_limit=CLERK_MAX_TOOL_CALLS if is_clerk else SUBAGENT_MAX_TOOL_CALLS,
+                    exit_behavior="error",
+                ),
+            ],
+        }
+        if interrupt_on:
+            spec["interrupt_on"] = interrupt_on
+        subagents.append(spec)
 
     return subagents
 

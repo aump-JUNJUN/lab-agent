@@ -52,7 +52,7 @@ from harness_engineering.api_view.trace_recorder import TurnTrace
 logger = logging.getLogger("lab_agent.api_view.stream")
 
 # 工具名 → 前端步骤条上的中文文案。
-# 已接线的 11 个业务工具都必须有标签；测试会拿这张表和 ALLOWED_READ_TOOLS 对账。
+# 11 个只读 + 4 个写 + task/write_todos 都要有标签。写工具本层只补文案，不改中断事件。
 _TOOL_LABELS = {
     "lab_list": "查询实验室",
     "lab_get_today": "查询今日开放",
@@ -65,6 +65,10 @@ _TOOL_LABELS = {
     "training_list_mine": "查询我的培训记录",
     "reservation_list_mine": "查询我的预约",
     "reservation_no_show_status": "查询爽约状态",
+    "reservation_create": "创建预约",
+    "reservation_cancel": "取消预约",
+    "reservation_check_in": "预约签到",
+    "reservation_check_out": "预约签退",
     "task": "委派分析",
     "write_todos": "更新任务清单",
 }

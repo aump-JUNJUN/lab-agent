@@ -283,7 +283,9 @@ def test_yaml_missing_wired_tool_fail(monkeypatch):
     async def wired(_token):
         return _tools(WIRED)
 
-    monkeypatch.setattr(main_agent, "load_subagent_configs", lambda: configs)
+    monkeypatch.setattr(
+        main_agent, "load_subagent_configs", lambda write_enabled=False: configs
+    )
     monkeypatch.setattr(main_agent, "load_mcp_tools", wired)
     with pytest.raises(AgentUnavailable) as exc:
         _run(main_agent.create_main_agent(_student(), "tok"))
@@ -335,7 +337,9 @@ def test_yaml_missing_kb_tool_fail(monkeypatch):
     async def wired(_token):
         return _tools(WIRED)
 
-    monkeypatch.setattr(main_agent, "load_subagent_configs", lambda: configs)
+    monkeypatch.setattr(
+        main_agent, "load_subagent_configs", lambda write_enabled=False: configs
+    )
     monkeypatch.setattr(main_agent, "load_mcp_tools", wired)
     with pytest.raises(AgentUnavailable) as exc:
         _run(main_agent.create_main_agent(_student(), "tok"))
@@ -352,7 +356,9 @@ def test_private_tool_in_lab_analyst_fail(monkeypatch):
     async def wired(_token):
         return _tools(WIRED)
 
-    monkeypatch.setattr(main_agent, "load_subagent_configs", lambda: configs)
+    monkeypatch.setattr(
+        main_agent, "load_subagent_configs", lambda write_enabled=False: configs
+    )
     monkeypatch.setattr(main_agent, "load_mcp_tools", wired)
     with pytest.raises(AgentUnavailable) as exc:
         _run(main_agent.create_main_agent(_student(), "tok"))
@@ -374,7 +380,9 @@ def test_legacy_training_analyst_fail(monkeypatch):
     async def wired(_token):
         return _tools(WIRED)
 
-    monkeypatch.setattr(main_agent, "load_subagent_configs", lambda: configs)
+    monkeypatch.setattr(
+        main_agent, "load_subagent_configs", lambda write_enabled=False: configs
+    )
     monkeypatch.setattr(main_agent, "load_mcp_tools", wired)
     with pytest.raises(AgentUnavailable) as exc:
         _run(main_agent.create_main_agent(_student(), "tok"))

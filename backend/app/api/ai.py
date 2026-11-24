@@ -44,6 +44,23 @@ def _sse_line(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"   
 
 
+def _error_response(error_code: str) -> StreamingResponse:
+    """单帧 error SSE。结构和占位响应一样，只换 error_code。"""
+
+    async def event_gen():
+        yield _sse_line({"type": "error", "error_code": error_code})
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 def _placeholder_response() -> StreamingResponse:
     """
     特性开关关闭时的占位实现（与重建前行为一致）。
@@ -87,6 +104,10 @@ async def chat_stream(
     # 角色门禁放在特性开关之前：admin 即使开关关闭也拿不到占位 SSE
     if current_user.role != "student":
         raise BusinessException(message="当前角色暂不支持智能助手", code=403)
+
+    # 写模式的暂停还没有 SSE 事件。开了写却没开 HTTP 通道时，不要让旧前端走进半截对话。
+    if settings.LAB_AGENT_WRITE_ENABLED and not settings.LAB_AGENT_WRITE_HTTP_ENABLED:
+        return _error_response("WRITE_CHANNEL_NOT_READY")
 
     if not settings.LAB_AGENT_ENABLED:
         return _placeholder_response()

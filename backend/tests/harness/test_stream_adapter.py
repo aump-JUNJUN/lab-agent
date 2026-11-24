@@ -113,9 +113,15 @@ def test_auth_expired_stops_without_done():
 
 
 def test_all_wired_tools_have_labels():
-    from harness_engineering.agent.main_agent import ALLOWED_READ_TOOLS
+    from harness_engineering.agent.main_agent import ALLOWED_READ_TOOLS, WRITE_TOOLS
 
-    assert set(sa._TOOL_LABELS) == ALLOWED_READ_TOOLS | {"task", "write_todos"}
+    assert set(sa._TOOL_LABELS) == (
+        ALLOWED_READ_TOOLS | WRITE_TOOLS | {"task", "write_todos"}
+    )
+    assert sa._TOOL_LABELS["reservation_create"] == "创建预约"
+    assert sa._TOOL_LABELS["reservation_cancel"] == "取消预约"
+    assert sa._TOOL_LABELS["reservation_check_in"] == "预约签到"
+    assert sa._TOOL_LABELS["reservation_check_out"] == "预约签退"
     assert sa._TOOL_LABELS["lab_get_detail"] == "查询实验室详情"
     assert sa._TOOL_LABELS["lab_get_open_status"] == "查询开放状态"
     assert sa._TOOL_LABELS["lab_get_weekly_schedule"] == "查询周作息"

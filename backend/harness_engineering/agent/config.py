@@ -27,6 +27,9 @@ MAX_TOOL_CALLS = int(os.getenv("LAB_AGENT_MAX_TOOL_CALLS", "12"))
 # 子 Agent（lab-analyst）更紧的上限：工具失败时别反复重试
 SUBAGENT_MAX_MODEL_CALLS = int(os.getenv("LAB_AGENT_SUBAGENT_MAX_MODEL_CALLS", "8"))
 SUBAGENT_MAX_TOOL_CALLS = int(os.getenv("LAB_AGENT_SUBAGENT_MAX_TOOL_CALLS", "6"))
+# clerk 要先查再写，再加改参重查，沿用 8/6 容易在确认前就被掐断。
+CLERK_MAX_MODEL_CALLS = int(os.getenv("LAB_AGENT_CLERK_MAX_MODEL_CALLS", "12"))
+CLERK_MAX_TOOL_CALLS = int(os.getenv("LAB_AGENT_CLERK_MAX_TOOL_CALLS", "10"))
 
 # 从模型可见工具里拿掉文件/shell。
 # task / write_todos 必须留着：委派靠 task，L0.8 待办面板靠 write_todos。
