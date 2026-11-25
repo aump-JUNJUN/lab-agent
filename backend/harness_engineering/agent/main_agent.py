@@ -27,7 +27,7 @@ from .config import (
 )
 from .rubric import (
     RUBRIC_MAX_ITERATIONS,
-    load_readonly_rubric,
+    load_rubric,
     record_rubric_evaluation,
 )
 from .harness import LabGuardMiddleware, LabPhaseMiddleware
@@ -165,7 +165,8 @@ async def create_main_agent(ctx: LabContext, user_token: str, checkpointer=None)
     configure_deepagents()
 
     # rubric 只在配置启用且依赖可用时挂上。grader 不拿工具，最多评一次。
-    rubric = load_readonly_rubric()
+    # 只作为「是否挂 RubricMiddleware」的开关；真正文本由 ai.py 每请求注入。
+    rubric = load_rubric(write_enabled=write_enabled)
     middleware = [
         LabPhaseMiddleware(),
         LabGuardMiddleware(

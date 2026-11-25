@@ -123,3 +123,36 @@ def test_recorder_contextvar_isolated():
         await asyncio.gather(run("a"), run("b"))
 
     asyncio.run(main())
+
+
+def test_recorder_on_event_receives_payload():
+    seen = []
+    recorder = rubric.RubricRecorder(on_event=seen.append)
+    payload_eval = SimpleNamespace(
+        result="needs_revision",
+        iteration=0,
+        criteria=[{"name": "11. 写", "passed": False, "gap": "g"}],
+        explanation="说明",
+    )
+    recorder(payload_eval)
+    assert len(recorder.events) == 1
+    assert seen == recorder.events
+    assert seen[0]["result"] == "needs_revision"
+    assert seen[0]["criteria"] == [{"name": "11. 写", "gap": "g"}]
+
+
+def test_recorder_on_event_exception_swallowed():
+    def boom(_payload):
+        raise RuntimeError("callback boom")
+
+    recorder = rubric.RubricRecorder(on_event=boom)
+    recorder(
+        SimpleNamespace(
+            result="satisfied",
+            iteration=0,
+            criteria=[],
+            explanation="",
+        )
+    )
+    assert len(recorder.events) == 1
+    assert recorder.events[0]["result"] == "satisfied"

@@ -1,4 +1,7 @@
-"""只读 rubric：加载仓库配置，记录评分结果。失败时不阻塞问答。"""
+"""rubric：加载仓库配置，记录评分结果。失败时不阻塞问答。
+
+只读准则始终加载；写开关打开时追加 write 段。评审结果只进 trace。
+"""
 
 from __future__ import annotations
 
@@ -6,7 +9,7 @@ import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -42,6 +45,7 @@ class RubricRecorder:
     """只记录 rubric 结果，不参与控制流。"""
 
     events: list[dict[str, Any]] = field(default_factory=list)
+    on_event: Callable[[dict[str, Any]], None] | None = None
 
     def __call__(self, evaluation: Any) -> None:
         try:
@@ -54,7 +58,15 @@ class RubricRecorder:
         except Exception:
             logger.warning("rubric evaluation shape unexpected", exc_info=True)
             return
+
         self.events.append(payload)
+
+        if self.on_event is not None:
+            try:
+                self.on_event(payload)
+            except Exception:
+                # 回调只影响 trace 摘要，不能影响评分或问答。
+                logger.warning("rubric recorder callback failed")
 
 
 _current_recorder: ContextVar[RubricRecorder | None] = ContextVar(
@@ -76,20 +88,48 @@ def record_rubric_evaluation(evaluation: Any) -> None:
     if recorder is not None:
         recorder(evaluation)
         return
-    # 生产环境没有 recorder 时只记摘要，不记 transcript。
+    # 生产环境没有 recorder 时只记数量，不记准则名称。
     try:
+        failed = _failed_criteria(evaluation)
         logger.info(
-            "rubric result=%s iteration=%s failed=%s",
+            "rubric result=%s iteration=%s failed_count=%s",
             getattr(evaluation, "result", ""),
             getattr(evaluation, "iteration", ""),
-            [item.get("name") for item in _failed_criteria(evaluation)],
+            len(failed),
         )
     except Exception:
         logger.warning("rubric evaluation log failed", exc_info=True)
 
 
-def load_readonly_rubric() -> str | None:
-    """读取只读 rubric。配置缺失、非法或没有 RubricMiddleware 时返回 None。"""
+def _read_section(raw: dict[str, Any], name: str) -> str | None:
+    """读一个 rubric 段；只接受 enabled=true、max_iterations=1、非空 criteria。"""
+    root = raw.get("rubric")
+    if not isinstance(root, dict):
+        return None
+
+    section = root.get(name)
+    if not isinstance(section, dict):
+        return None
+    if section.get("enabled") is not True:
+        return None
+    if section.get("max_iterations") != RUBRIC_MAX_ITERATIONS:
+        logger.warning("%s rubric max_iterations must be 1; ignored", name)
+        return None
+
+    criteria = section.get("criteria")
+    if not isinstance(criteria, str) or not criteria.strip():
+        logger.warning("%s rubric criteria empty; ignored", name)
+        return None
+    return criteria.strip()
+
+
+def load_rubric(*, write_enabled: bool = False) -> str | None:
+    """只读准则始终加载；写开关打开时追加 write 段。
+
+    read_only 是底座：缺失/非法时整体关闭，保持现有行为。
+    write 段只做追加：缺失/关闭/非法时退回只读，不影响聊天。
+    write_enabled=False 时完全不读 write 段。
+    """
     global _middleware_warned
 
     if RubricMiddleware is None:
@@ -103,23 +143,26 @@ def load_readonly_rubric() -> str | None:
     except FileNotFoundError:
         return None
     except Exception:
-        logger.warning("rubric config unreadable; rubric disabled", exc_info=True)
+        # 不打印 traceback：YAML 解析异常可能带出配置片段。
+        logger.warning("rubric config unreadable; rubric disabled")
         return None
-
 
     if not isinstance(raw, dict) or raw.get("version") != 1:
         logger.warning("rubric config version invalid; rubric disabled")
         return None
-    section = (raw.get("rubric") or {}).get("read_only")
-    if not isinstance(section, dict):
+
+    read = _read_section(raw, "read_only")
+    if read is None:
         return None
-    if section.get("enabled") is not True:
-        return None
-    if section.get("max_iterations") != RUBRIC_MAX_ITERATIONS:
-        logger.warning("rubric max_iterations must be 1; rubric disabled")
-        return None
-    criteria = section.get("criteria")
-    if not isinstance(criteria, str) or not criteria.strip():
-        logger.warning("rubric criteria empty; rubric disabled")
-        return None
-    return criteria.strip()
+
+    parts = [read]
+    if write_enabled:
+        write = _read_section(raw, "write")
+        if write:
+            parts.append(write)
+    return "\n".join(parts)
+
+
+def load_readonly_rubric() -> str | None:
+    """兼容包装：L3.6 之前只有只读 rubric。"""
+    return load_rubric(write_enabled=False)

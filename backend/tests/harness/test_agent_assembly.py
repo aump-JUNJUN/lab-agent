@@ -411,7 +411,9 @@ def _wire_assembly(monkeypatch, captured):
 def test_rubric_middleware_mounted_when_enabled(monkeypatch):
     captured = {}
     _wire_assembly(monkeypatch, captured)
-    monkeypatch.setattr(main_agent, "load_readonly_rubric", lambda: "- criterion")
+    monkeypatch.setattr(
+        main_agent, "load_rubric", lambda *, write_enabled=False: "- criterion"
+    )
     monkeypatch.setattr(main_agent, "RubricMiddleware", _FakeRubricMiddleware)
     _run(main_agent.create_main_agent(_student(), "tok"))
     mounted = [m for m in captured["middleware"] if isinstance(m, _FakeRubricMiddleware)]
@@ -435,8 +437,50 @@ def test_checkpointer_passed_to_deep_agent(monkeypatch):
 def test_rubric_middleware_absent_when_disabled(monkeypatch):
     captured = {}
     _wire_assembly(monkeypatch, captured)
-    monkeypatch.setattr(main_agent, "load_readonly_rubric", lambda: None)
+    monkeypatch.setattr(main_agent, "load_rubric", lambda *, write_enabled=False: None)
     monkeypatch.setattr(main_agent, "RubricMiddleware", _FakeRubricMiddleware)
     _run(main_agent.create_main_agent(_student(), "tok"))
     assert not any(isinstance(m, _FakeRubricMiddleware) for m in captured["middleware"])
     assert len(main_agent.ALLOWED_READ_TOOLS) == 11
+
+
+def test_rubric_loader_receives_write_switch(monkeypatch):
+    from app.config import settings
+
+    captured = {}
+    _wire_assembly(monkeypatch, captured)
+
+    async def all_tools(_token):
+        return _tools(WIRED + sorted(main_agent.WRITE_TOOLS))
+
+    monkeypatch.setattr(main_agent, "load_mcp_tools", all_tools)
+
+    seen = {}
+
+    def fake_load(*, write_enabled=False):
+        seen["write_enabled"] = write_enabled
+        return "- criterion"
+
+    monkeypatch.setattr(main_agent, "load_rubric", fake_load)
+    monkeypatch.setattr(main_agent, "RubricMiddleware", _FakeRubricMiddleware)
+    monkeypatch.setattr(settings, "LAB_AGENT_WRITE_ENABLED", True)
+    _run(main_agent.create_main_agent(_student(), "tok", checkpointer=object()))
+    assert seen["write_enabled"] is True
+
+
+def test_rubric_loader_receives_write_off(monkeypatch):
+    from app.config import settings
+
+    captured = {}
+    _wire_assembly(monkeypatch, captured)
+    seen = {}
+
+    def fake_load(*, write_enabled=False):
+        seen["write_enabled"] = write_enabled
+        return "- criterion"
+
+    monkeypatch.setattr(main_agent, "load_rubric", fake_load)
+    monkeypatch.setattr(main_agent, "RubricMiddleware", _FakeRubricMiddleware)
+    monkeypatch.setattr(settings, "LAB_AGENT_WRITE_ENABLED", False)
+    _run(main_agent.create_main_agent(_student(), "tok"))
+    assert seen["write_enabled"] is False

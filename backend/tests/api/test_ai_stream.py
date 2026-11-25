@@ -670,7 +670,9 @@ def test_missing_rubric_still_streams(db, monkeypatch):
     import harness_engineering.api_view as api_view
 
     monkeypatch.setattr(api_view, "get_agent_loader", lambda: Loader())
-    monkeypatch.setattr(rubric_mod, "load_readonly_rubric", lambda: None)
+    monkeypatch.setattr(
+        rubric_mod, "load_rubric", lambda *, write_enabled=False: None
+    )
     with client.stream(
         "POST",
         "/api/ai/chat/stream",
@@ -706,7 +708,11 @@ def test_enabled_rubric_adds_no_event_type(db, monkeypatch):
     import harness_engineering.api_view as api_view
 
     monkeypatch.setattr(api_view, "get_agent_loader", lambda: Loader())
-    monkeypatch.setattr(rubric_mod, "load_readonly_rubric", lambda: "准则不要出现在前端")
+    monkeypatch.setattr(
+        rubric_mod,
+        "load_rubric",
+        lambda *, write_enabled=False: "准则不要出现在前端",
+    )
     with client.stream(
         "POST",
         "/api/ai/chat/stream",
@@ -828,3 +834,123 @@ def test_trace_keeps_public_thread_id(db, monkeypatch, tmp_path):
     assert ":" not in rec["thread_id"]
     assert events[-1]["thread_id"] == "public-tid"
     settings.LAB_AGENT_ENABLED = False
+
+
+class _RubricAgent:
+    """流开始时触发一次评分回调，验证 rubric 在第一次 flush 前已进 trace。"""
+
+    def __init__(self):
+        self.inputs = None
+
+    async def astream(self, inputs, stream_mode=None, subgraphs=None):
+        from types import SimpleNamespace
+
+        from langchain_core.messages import AIMessage
+        from harness_engineering.agent.rubric import record_rubric_evaluation
+
+        self.inputs = inputs
+        record_rubric_evaluation(
+            SimpleNamespace(
+                result="needs_revision",
+                iteration=0,
+                criteria=[
+                    {
+                        "name": "11. 写结果必须来自成功工具",
+                        "passed": False,
+                        "gap": "SECRET_GAP",
+                    }
+                ],
+                explanation="SECRET_EXPLANATION",
+            )
+        )
+        answer = AIMessage(content="实验室A")
+        yield ((), "messages", (answer, {"langgraph_node": "model"}))
+        yield ((), "values", {"messages": [answer]})
+
+
+def test_rubric_result_in_trace_before_flush(db, monkeypatch, tmp_path):
+    settings.LAB_AGENT_ENABLED = True
+    _enable_trace(monkeypatch, tmp_path)
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    agent = _RubricAgent()
+
+    class Loader:
+        async def get(self, ctx, token):
+            return agent
+
+        def invalidate(self, ctx, token):
+            return None
+
+    import harness_engineering.agent.rubric as rubric_mod
+
+    _patch_loader(monkeypatch, Loader())
+    monkeypatch.setattr(
+        rubric_mod, "load_rubric", lambda *, write_enabled=False: "RUBRIC"
+    )
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messages": [{"role": "user", "content": "有哪些实验室"}]},
+    ) as res:
+        body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert events[-1]["type"] == "done"
+    rec = json.loads(_trace_lines(tmp_path)[0])
+    assert rec["rubric"]["result"] == "needs_revision"
+    assert rec["rubric"]["failed"] == ["11. 写结果必须来自成功工具"]
+    assert "SECRET_GAP" not in _trace_lines(tmp_path)[0]
+    assert "SECRET_EXPLANATION" not in _trace_lines(tmp_path)[0]
+    assert "RUBRIC" not in body
+    assert "SECRET_GAP" not in body
+    assert "SECRET_EXPLANATION" not in body
+    settings.LAB_AGENT_ENABLED = False
+
+
+def test_load_rubric_receives_write_enabled(db, monkeypatch):
+    settings.LAB_AGENT_ENABLED = True
+    settings.LAB_AGENT_WRITE_ENABLED = True
+    settings.LAB_AGENT_WRITE_HTTP_ENABLED = True
+    settings.LAB_AGENT_CHECKPOINTER_ENABLED = False
+    _student(db)
+    client = TestClient(_build_app(db))
+    token = _login(client)
+    agent = _GraphAgent()
+    seen = {}
+
+    class Loader:
+        async def get(self, ctx, token):
+            return agent
+
+        def invalidate(self, ctx, token):
+            return None
+
+    import harness_engineering.agent.rubric as rubric_mod
+
+    def fake_load(*, write_enabled=False):
+        seen["write_enabled"] = write_enabled
+        return "WRITE_RUBRIC"
+
+    _patch_loader(monkeypatch, Loader())
+    monkeypatch.setattr(rubric_mod, "load_rubric", fake_load)
+    with client.stream(
+        "POST",
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "messages": [{"role": "user", "content": "有哪些实验室"}],
+            "client": "l3",
+        },
+    ) as res:
+        body = "".join(res.iter_text())
+    events = _parse_sse(body)
+    assert seen["write_enabled"] is True
+    assert agent.inputs["rubric"] == "WRITE_RUBRIC"
+    assert events[-1]["type"] == "done"
+    assert "WRITE_RUBRIC" not in body
+    settings.LAB_AGENT_ENABLED = False
+    settings.LAB_AGENT_WRITE_ENABLED = False
+    settings.LAB_AGENT_WRITE_HTTP_ENABLED = False
+    settings.LAB_AGENT_CHECKPOINTER_ENABLED = True

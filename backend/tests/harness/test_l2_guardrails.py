@@ -48,7 +48,7 @@ def _wire(monkeypatch, captured, names):
     monkeypatch.setattr(main_agent, "create_deep_agent", fake_create)
     monkeypatch.setattr(main_agent, "configure_deepagents", lambda: None)
     monkeypatch.setattr(main_agent, "get_llm", lambda: SimpleNamespace(model_name="mock"))
-    monkeypatch.setattr(main_agent, "load_readonly_rubric", lambda: None)
+    monkeypatch.setattr(main_agent, "load_rubric", lambda *, write_enabled=False: None)
 
 
 def test_write_off_has_no_clerk(monkeypatch):

@@ -201,122 +201,138 @@ async def _turn_response(
     trace.mark_turn("resume" if resume is not None else "message", resume)
 
     async def event_gen():
-        yield _sse_line({"type": "status", "message": "正在准备…"})
+        from harness_engineering.agent.rubric import (
+            RubricRecorder,
+            reset_rubric_recorder,
+            set_rubric_recorder,
+        )
+
+        # 每请求一个 recorder；回调直接把摘要写进这一轮的 trace（须在 adapter flush 前）。
+        recorder = RubricRecorder(on_event=trace.mark_rubric_event)
+        rubric_token = set_rubric_recorder(recorder)
         try:
-            """
-            之前某次 /chat/stream 跑图 → 写工具前停住 → checkpoint 里留下 __interrupt__
-            这一次请求进来 → 你标的这段先读那份 checkpoint
-            根据「之前停没停着」决定这次能不能继续聊 / 能不能恢复；之后再走常规流程
-            pending 表示：这条会话上，当前有没有一次「已经停住、还等用户决定」的中断。
+            yield _sse_line({"type": "status", "message": "正在准备…"})
+            try:
+                """
+                之前某次 /chat/stream 跑图 → 写工具前停住 → checkpoint 里留下 __interrupt__
+                这一次请求进来 → 你标的这段先读那份 checkpoint
+                根据「之前停没停着」决定这次能不能继续聊 / 能不能恢复；之后再走常规流程
+                pending 表示：这条会话上，当前有没有一次「已经停住、还等用户决定」的中断。
 
-            想聊天，但还有未处理/已过期的暂停（断了） → 停
-            想恢复，但没有暂停或已过期 → 停
-            否则 → 接着往下运行
-            """
-            pending = None
-            if checkpoint_key:
-                # 直接读 saver 的 pending writes，不为此造 Agent。
-                pending = await load_pending_interrupt(checkpoint_key)
-                now = datetime.now(timezone.utc)
-                expired = pending is not None and interrupt_expired(
-                    pending,
-                    now=now,
-                    today=ctx.today,
-                    ttl_seconds=settings.LAB_AGENT_INTERRUPT_TTL_SECONDS,
-                )
+                想聊天，但还有未处理/已过期的暂停（断了） → 停
+                想恢复，但没有暂停或已过期 → 停
+                否则 → 接着往下运行
+                """
+                pending = None
+                if checkpoint_key:
+                    # 直接读 saver 的 pending writes，不为此造 Agent。
+                    pending = await load_pending_interrupt(checkpoint_key)
+                    now = datetime.now(timezone.utc)
+                    expired = pending is not None and interrupt_expired(
+                        pending,
+                        now=now,
+                        today=ctx.today,
+                        ttl_seconds=settings.LAB_AGENT_INTERRUPT_TTL_SECONDS,
+                    )
 
-                # 停着还没决定时，不能再塞普通消息；过期了也不能当成还能聊。 →  我想普通聊天但是有一次暂停。这次的resume消息中也没带批准/同意
-                # resume 就是前端（或调用方）送来的恢复决定：approve / reject（以及可选的拒绝附言）。
-                if resume is None and pending is not None:
-                    code = "INTERRUPT_EXPIRED" if expired else "PENDING_INTERRUPT"
-                    trace.finish("error", code, code)
-                    yield _sse_line({"type": "error", "error_code": code})
-                    return
+                    # 停着还没决定时，不能再塞普通消息；过期了也不能当成还能聊。
+                    # resume 就是前端送来的恢复决定：approve / reject（以及可选的拒绝附言）。
+                    if resume is None and pending is not None:
+                        code = "INTERRUPT_EXPIRED" if expired else "PENDING_INTERRUPT"
+                        trace.finish("error", code, code)
+                        yield _sse_line({"type": "error", "error_code": code})
+                        return
 
-                # 恢复时必须真有一次有效暂停。别人的 thread_id 对不上 key，看起来也像「没有」。 → 我想恢复，这次resume中带着批准/拒绝的内容啦，但是没有暂停的内容
-                if resume is not None and (pending is None or expired):
-                    code = "INTERRUPT_EXPIRED" if expired else "NO_PENDING_INTERRUPT"
-                    trace.finish("error", code, code)
-                    yield _sse_line({"type": "error", "error_code": code})
-                    return
+                    # 恢复时必须真有一次有效暂停。别人的 thread_id 对不上 key，看起来也像「没有」。
+                    if resume is not None and (pending is None or expired):
+                        code = "INTERRUPT_EXPIRED" if expired else "NO_PENDING_INTERRUPT"
+                        trace.finish("error", code, code)
+                        yield _sse_line({"type": "error", "error_code": code})
+                        return
 
-            async def _run():
-                agent = await loader.get(ctx, token)
-                yield _sse_line({"type": "status", "message": "正在思考…"})
-                from harness_engineering.agent.rubric import load_readonly_rubric
+                async def _run():
+                    agent = await loader.get(ctx, token)
+                    yield _sse_line({"type": "status", "message": "正在思考…"})
+                    from harness_engineering.agent.rubric import load_rubric
 
-                # 每请求读一次。配置坏了返回 None，问答照常，不把 rubric 文本写进 SSE。
-                rubric = load_readonly_rubric()
-                async for event in stream_agent_reply(
-                    agent,
-                    messages,
-                    thread_id=thread_id,
-                    checkpoint_key=checkpoint_key,
-                    resume=resume,
-                    token_mode="buffered" if rubric else "stream",
-                    on_auth_expired=lambda: loader.invalidate(ctx, token),
-                    trace=trace,
-                    rubric=rubric,
-                    today=ctx.today,
-                    # 路由层已经查过一次；适配器恢复时优先用这份，避免再读一遍。
-                    pending=pending,
-                ):
-                    yield _sse_line(event)
+                    # 每请求读一次。配置坏了返回 None，问答照常，不把 rubric 文本写进 SSE。
+                    # 跟随「图里有没有写工具」，不是 WRITE_HTTP 发布门禁。
+                    rubric = load_rubric(
+                        write_enabled=settings.LAB_AGENT_WRITE_ENABLED
+                    )
+                    async for event in stream_agent_reply(
+                        agent,
+                        messages,
+                        thread_id=thread_id,
+                        checkpoint_key=checkpoint_key,
+                        resume=resume,
+                        token_mode="buffered" if rubric else "stream",
+                        on_auth_expired=lambda: loader.invalidate(ctx, token),
+                        trace=trace,
+                        rubric=rubric,
+                        today=ctx.today,
+                        # 路由层已经查过一次；适配器恢复时优先用这份，避免再读一遍。
+                        pending=pending,
+                    ):
+                        yield _sse_line(event)
 
-            # 同一条会话串行：聊天和恢复都占这把锁，整轮流结束才放。
-            if checkpoint_key:
-                
-                # 灾难场景：同一条会话上，叠在一起的两次 HTTP（两次聊天或恢复），就是两个 turn。锁让它们别同时改同一份存档。
-                # 已经有 checkpoint_key、挂上这条可持久化会话时，跑 _run() 前先占会话锁，整轮 SSE 结束才放。这样同会话不会两个 turn 同时改这份存档。
-                async with thread_turn(
-                    checkpoint_key,
-                    timeout=settings.LAB_AGENT_THREAD_LOCK_TIMEOUT_SECONDS,
-                ):
+                # 同一条会话串行：聊天和恢复都占这把锁，整轮流结束才放。
+                if checkpoint_key:
+                    # 已经有 checkpoint_key 时，跑 _run() 前先占会话锁，整轮 SSE 结束才放。
+                    async with thread_turn(
+                        checkpoint_key,
+                        timeout=settings.LAB_AGENT_THREAD_LOCK_TIMEOUT_SECONDS,
+                    ):
+                        async for frame in _run():
+                            yield frame
+                else:
+                    # 没开 checkpointer 时没有内部 key，也不需要按 thread 串行。
                     async for frame in _run():
                         yield frame
-            else:
-                # 没开 checkpointer 时没有内部 key，也不需要按 thread 串行。
-                async for frame in _run():
-                    yield frame
-        except ThreadBusy:
-            # 上一次还没推完，这次不排队挂住 HTTP。
-            trace.finish("error", "THREAD_BUSY", "THREAD_BUSY")
-            yield _sse_line({"type": "error", "error_code": "THREAD_BUSY"})
-        except AgentUnavailable as exc:
-            trace.finish("error", exc.code, exc.detail)
-            logger.warning(
-                "agent unavailable user=%s request=%s code=%s detail=%s",
-                current_user.id,
-                request_id,
-                exc.code,
-                exc.detail,
-            )
-            await _flush_trace_safely(trace, request_id)
-            yield _sse_line({"type": "error", "error_code": exc.code})
-        except asyncio.CancelledError:
-            trace.finish("cancelled", "CANCELLED", "客户端断开")
-            raise
-        except Exception:
-            trace.finish("error", "AGENT_RUNTIME_ERROR", "AGENT_RUNTIME_ERROR")
-            logger.exception(
-                "ai chat stream failed user=%s request=%s thread=%s",
-                current_user.id,
-                request_id,
-                thread_id,
-            )
-            await _flush_trace_safely(trace, request_id)
-            yield _sse_line({"type": "error", "error_code": "AGENT_RUNTIME_ERROR"})
+            except ThreadBusy:
+                # 上一次还没推完，这次不排队挂住 HTTP。
+                trace.finish("error", "THREAD_BUSY", "THREAD_BUSY")
+                yield _sse_line({"type": "error", "error_code": "THREAD_BUSY"})
+            except AgentUnavailable as exc:
+                trace.finish("error", exc.code, exc.detail)
+                logger.warning(
+                    "agent unavailable user=%s request=%s code=%s detail=%s",
+                    current_user.id,
+                    request_id,
+                    exc.code,
+                    exc.detail,
+                )
+                await _flush_trace_safely(trace, request_id)
+                yield _sse_line({"type": "error", "error_code": exc.code})
+            except asyncio.CancelledError:
+                trace.finish("cancelled", "CANCELLED", "客户端断开")
+                raise
+            except Exception:
+                trace.finish("error", "AGENT_RUNTIME_ERROR", "AGENT_RUNTIME_ERROR")
+                logger.exception(
+                    "ai chat stream failed user=%s request=%s thread=%s",
+                    current_user.id,
+                    request_id,
+                    thread_id,
+                )
+                await _flush_trace_safely(trace, request_id)
+                yield _sse_line({"type": "error", "error_code": "AGENT_RUNTIME_ERROR"})
+            finally:
+                # 兜底：正常路径评分回调已经写进 trace；这里覆盖「有 events 但没走回调」。
+                trace.mark_rubric(recorder.events)
+                await _flush_trace_safely(trace, request_id)
+                # 不打 summary / reject 正文 / checkpoint_key，避免把确认内容写进访问日志。
+                logger.info(
+                    "ai chat done user=%s request=%s outcome=%s turn=%s interrupted=%s",
+                    current_user.id,
+                    request_id,
+                    trace.record().get("outcome"),
+                    trace.record().get("turn_kind"),
+                    trace.record().get("interrupted"),
+                )
         finally:
-            await _flush_trace_safely(trace, request_id)
-            # 不打 summary / reject 正文 / checkpoint_key，避免把确认内容写进访问日志。
-            logger.info(
-                "ai chat done user=%s request=%s outcome=%s turn=%s interrupted=%s",
-                current_user.id,
-                request_id,
-                trace.record().get("outcome"),
-                trace.record().get("turn_kind"),
-                trace.record().get("interrupted"),
-            )
+            # 必须在 flush 之后 reset；异常/取消路径也要走到。
+            reset_rubric_recorder(rubric_token)
 
     return _stream_response(event_gen())
 

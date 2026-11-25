@@ -149,6 +149,7 @@ class TurnTrace:
         self._interrupt_type: str | None = None
         self._interrupted = False
         self._write_fallback = False
+        self._rubric: dict[str, Any] | None = None
 
     def _phase(self, name: str) -> None:
         """阶段只追加新名字，连续重复的不记。顺序来自可观察事件，不读中间件 state。"""
@@ -220,6 +221,44 @@ class TurnTrace:
 
     def mark_write_fallback(self) -> None:
         self._write_fallback = True
+
+    def mark_rubric_event(self, event: dict[str, Any]) -> None:
+        """一次评分回调 → trace 摘要。只留结果、轮次、失败准则名。"""
+        # flush 已经落盘后不能再改文件；直接忽略，避免内存与文件不一致。
+        if self._written or not isinstance(event, dict):
+            return
+
+        try:
+            items = list(event.get("criteria") or [])
+        except TypeError:
+            items = []
+
+        failed: list[str] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            failed.append(name[:80])
+            if len(failed) >= 10:
+                break
+
+        try:
+            iteration = int(event.get("iteration") or 0)
+        except (TypeError, ValueError):
+            iteration = 0
+
+        self._rubric = {
+            "result": str(event.get("result") or "")[:40],
+            "iteration": iteration,
+            "failed": failed,
+        }
+
+    def mark_rubric(self, events: list[dict[str, Any]]) -> None:
+        """批量兼容入口：只取最后一次评估。"""
+        if events:
+            self.mark_rubric_event(events[-1])
 
     def mark_token(self) -> None:
         """主图真的吐出正文时调用。只记「有没有、第一次在第几毫秒」，不记正文。"""
@@ -314,6 +353,7 @@ class TurnTrace:
             "interrupt_type": self._interrupt_type,
             "interrupted": self._interrupted,
             "write_fallback": self._write_fallback,
+            "rubric": self._rubric,
         }
 
     async def flush(self) -> None:

@@ -62,6 +62,82 @@ def test_success_record_fields():
     assert rec["input_messages"] == [{"role": "user", "content": "我有哪些培训记录"}]
     assert rec["tool_calls"][0]["status"] == "done"
     assert rec["tool_calls"][0]["latency_ms"] is not None
+    assert rec["schema_version"] == 1
+    assert rec["write_fallback"] is False
+    assert rec["rubric"] is None
+
+
+def test_mark_rubric_event_summary():
+    # event.criteria 已是 RubricRecorder 过滤后的失败项（仅 name/gap）
+    trace = _trace()
+    trace.mark_rubric_event(
+        {
+            "result": "needs_revision",
+            "iteration": 0,
+            "criteria": [
+                {"name": "11. 写结果必须来自成功工具", "gap": "SECRET_GAP"},
+            ],
+            "explanation": "SECRET_EXPLANATION",
+        }
+    )
+    rec = trace.record()
+    assert rec["rubric"] == {
+        "result": "needs_revision",
+        "iteration": 0,
+        "failed": ["11. 写结果必须来自成功工具"],
+    }
+    blob = json.dumps(rec, ensure_ascii=False)
+    assert "SECRET_GAP" not in blob
+    assert "SECRET_EXPLANATION" not in blob
+    assert "explanation" not in blob
+    assert "gap" not in blob
+
+
+def test_mark_rubric_event_truncates_failed():
+    trace = _trace()
+    long_name = "x" * 120
+    criteria = [{"name": f"{i}-{long_name}", "gap": "g"} for i in range(11)]
+    trace.mark_rubric_event(
+        {"result": "needs_revision", "iteration": 1, "criteria": criteria}
+    )
+    failed = trace.record()["rubric"]["failed"]
+    assert len(failed) == 10
+    assert all(len(name) <= 80 for name in failed)
+
+
+def test_mark_rubric_takes_last_event():
+    trace = _trace()
+    trace.mark_rubric(
+        [
+            {"result": "first", "iteration": 0, "criteria": []},
+            {
+                "result": "second",
+                "iteration": 1,
+                "criteria": [{"name": "准则A", "gap": "x"}],
+            },
+        ]
+    )
+    assert trace.record()["rubric"]["result"] == "second"
+    assert trace.record()["rubric"]["failed"] == ["准则A"]
+
+
+def test_mark_rubric_after_flush_ignored(tmp_path):
+    writer = TraceWriter(tmp_path, enabled=True)
+    trace = _trace(writer)
+    trace.finish("success")
+    _run(trace.flush())
+    before = json.loads(next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8"))
+    trace.mark_rubric_event(
+        {
+            "result": "needs_revision",
+            "iteration": 0,
+            "criteria": [{"name": "晚到", "gap": "x"}],
+        }
+    )
+    assert trace.record()["rubric"] is None
+    after = json.loads(next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8"))
+    assert after == before
+    assert after["rubric"] is None
 
 
 def test_input_truncated():
