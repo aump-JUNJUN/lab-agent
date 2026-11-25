@@ -124,6 +124,7 @@ def test_thread_isolation_same_public_id(db, monkeypatch):
         json={
             "thread_id": "thread-a",
             "messages": [{"role": "user", "content": "你好"}],
+            "client": "l3",
         },
     ) as res:
         chat_body = "".join(res.iter_text())

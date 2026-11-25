@@ -72,11 +72,14 @@ def _flags_off():
 
 
 def _stream_body(client, token, payload):
+    # L3.5 起写通道全开要求 client="l3"；本文件测的是 L2 协议行为，默认补齐新前端声明。
+    body = dict(payload)
+    body.setdefault("client", "l3")
     with client.stream(
         "POST",
         "/api/ai/chat/stream",
         headers={"Authorization": f"Bearer {token}"},
-        json=payload,
+        json=body,
     ) as res:
         return "".join(res.iter_text())
 

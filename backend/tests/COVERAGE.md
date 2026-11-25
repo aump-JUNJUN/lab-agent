@@ -5,6 +5,14 @@
 
 L2.7 定向补测（2026-11-24）：`tests/harness/test_interrupts|stream_adapter|sse_contract|trace_recorder|thread_locks|l2_pending_writes|l2_unknown_result` + `tests/api/test_l2_stream|test_l2_thread_isolation` → **全绿**（约 150+ 用例量级，含既有 harness）。不替代真实 LLM/`smoke_l2 --phase ai`。
 
+L3.7 收口验证（2026-11-25）：
+- 契约检查：`python -m scripts.check_l3_contract` → PASS（8/8）；
+- 确定性回归：`pytest -q tests/harness tests/api` → PASS（411）；回修 L2 stream/isolation 夹具补 `client:"l3"`；
+- 前端：`npm test`（69）、`npm run build` → PASS；
+- 真实链路：`smoke_l2 --phase ai/restart` → SKIP（需 token/MCP/写开关）；
+- 覆盖缺口：P0 真实写入、浏览器 22 条、开关回滚演练仍依赖测试环境手工取证。
+不替代 P0 真实写入与浏览器验收。详见 `文档类内容/.../L3验收记录.md`。
+
 ## 已兜住
 
 预约主链路、可约/培训/作息、签到签退与爽约限制、日志 caplog、一条 TestClient 冒烟（登录→可约→创建→审核→签到→签退）。
