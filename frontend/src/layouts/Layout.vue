@@ -95,7 +95,8 @@
 
 <script setup>
 import router from '@/router'
-import { logout } from '@/utils/auth'
+import { getUserInfo, logout } from '@/utils/auth'
+import { clearChatSession } from '@/utils/chatThread'
 import { useUser } from '@/utils/user'
 import {
   Menu as IconMenu,
@@ -119,6 +120,9 @@ const handleCommand = (command) => {
   } else if (command === 'password') {
     router.push('/manager/password')
   } else if (command === 'logout') {
+    // 先取用户再清 AI 缓存，再 logout；顺序反了拼不出 key
+    const user = getUserInfo()
+    clearChatSession(user)
     logout()
     router.push('/login')
   }

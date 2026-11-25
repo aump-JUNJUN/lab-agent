@@ -229,7 +229,13 @@ export function reduce(state, event) {
       return { ...state, phase: ChatPhase.READONLY, card: null, errorCode: null }
 
     case 'disabled':
-      return { ...state, phase: ChatPhase.DISABLED, card: null, errorCode: null }
+      // 保留 code，区分 AGENT_DISABLED / CLIENT_UPGRADE_REQUIRED 文案
+      return {
+        ...state,
+        phase: ChatPhase.DISABLED,
+        card: null,
+        errorCode: event.code || null,
+      }
 
     case 'error':
       return {

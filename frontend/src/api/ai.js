@@ -6,7 +6,8 @@
  * /state 用 fetch 不用 axios，避免 409 被全局拦截器弹 toast。
  */
 
-import { getToken, logout } from '@/utils/auth'
+import { getToken, getUserInfo, logout } from '@/utils/auth'
+import { clearChatSession } from '@/utils/chatThread'
 import request from '@/utils/request'
 import { ElMessage } from 'element-plus'
 import router from '@/router'
@@ -151,6 +152,9 @@ export async function getThreadStateApi(threadId) {
  * 与 axios 拦截器一致的 401 收尾。由 L3.2/L3.4 在 abort/清 loading 之后调用。
  */
 export function handleUnauthorized() {
+  // 先取用户再 logout，否则拼不出 role:id 缓存 key
+  const user = getUserInfo()
+  clearChatSession(user)
   logout()
   ElMessage.error('登录已失效，请重新登录')
   router.push('/login')

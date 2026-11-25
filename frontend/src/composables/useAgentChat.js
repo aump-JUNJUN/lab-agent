@@ -1,10 +1,10 @@
 /**
- * L3.4 发送 + 批准/拒绝 + 刷新恢复：挂载时 /state 重建卡；失败安静降级。
+ * L3.5 发送 + 批准/拒绝 + 刷新恢复 + 新会话/退出保护 + 旧前端门禁文案。
  */
 
 import { onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getUserInfo } from '@/utils/auth'
+import { getToken, getUserInfo } from '@/utils/auth'
 import {
   loadMessages,
   saveMessages,
@@ -53,9 +53,13 @@ export function useAgentChat() {
   let disposed = false
 
   // 只存 role/content；卡、status、steps 不进缓存
+  // 退出会先 removeToken；在途流不能再把缓存写回来。disposed 防卸载后仍排队。
   watch(
     () => messages.value.map(({ role, content }) => ({ role, content })),
-    () => saveMessages(user, messages.value),
+    () => {
+      if (disposed || !getToken()) return
+      saveMessages(user, messages.value)
+    },
     { deep: true },
   )
 
@@ -94,7 +98,15 @@ export function useAgentChat() {
     }
 
     if (code === 'AGENT_DISABLED') {
-      Object.assign(chat, reduce(chat, { type: 'disabled' }))
+      Object.assign(chat, reduce(chat, { type: 'disabled', code }))
+      if (!assistant.content) assistant.content = text
+      ElMessage.warning(text)
+      return
+    }
+
+    if (code === 'CLIENT_UPGRADE_REQUIRED') {
+      // 锁输入、清卡、保留 thread_id，刷新后还能 /state 找回卡
+      Object.assign(chat, reduce(chat, { type: 'disabled', code }))
       if (!assistant.content) assistant.content = text
       ElMessage.warning(text)
       return
@@ -457,6 +469,24 @@ export function useAgentChat() {
     controller = null
   }
 
+  function newChat() {
+    // 恢复请求已发出后中途 abort，服务端可能已写入；按钮层禁用，这里再挡程序化调用
+    if (chat.phase === ChatPhase.RESUMING) return false
+
+    abortCurrent()
+    interactionSeq += 1
+
+    messages.value = [welcomeMessage()]
+    threadId.value = null
+    input.value = ''
+    loading.value = false
+    syncing.value = false
+    Object.assign(chat, createChatState())
+
+    clearChatSession(user)
+    return true
+  }
+
   onMounted(() => {
     syncState()
   })
@@ -477,5 +507,6 @@ export function useAgentChat() {
     approve,
     reject,
     syncState,
+    newChat,
   }
 }

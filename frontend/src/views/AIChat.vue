@@ -2,8 +2,24 @@
   <div>
     <el-card>
       <template #header>
-        <div style="font-size: 16px; font-weight: bold">
+        <div
+          style="
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 16px;
+            font-weight: bold;
+          "
+        >
           <span>AI智能助手</span>
+          <el-button
+            size="small"
+            :disabled="newChatDisabled"
+            :title="newChatDisabled ? '请等待当前请求结束' : '开始新会话'"
+            @click="newChat"
+          >
+            新会话
+          </el-button>
         </div>
       </template>
 
@@ -151,14 +167,21 @@ const {
   approve,
   reject,
   syncState,
+  newChat,
 } = useAgentChat()
 
 const listRef = ref()
 const inputLocked = computed(() => isInputLocked(chat.phase, loading.value))
+const newChatDisabled = computed(() => loading.value)
+
+// AGENT_DISABLED / CLIENT_UPGRADE_REQUIRED 共用 DISABLED，靠 errorCode 区分文案
+const disabledText = computed(() =>
+  agentErrorText(chat.errorCode || 'AGENT_DISABLED'),
+)
 
 const inputHint = computed(() => {
   if (chat.phase === ChatPhase.DISABLED) {
-    return '智能助手暂时关闭，请稍后再试'
+    return disabledText.value
   }
   if (inputLocked.value) {
     return '请先处理上方确认'
@@ -167,7 +190,11 @@ const inputHint = computed(() => {
 })
 
 const inputPlaceholder = computed(() => {
-  if (chat.phase === ChatPhase.DISABLED) return '智能助手暂时关闭'
+  if (chat.phase === ChatPhase.DISABLED) {
+    return chat.errorCode === 'CLIENT_UPGRADE_REQUIRED'
+      ? '请刷新页面'
+      : '智能助手暂时关闭'
+  }
   if (inputLocked.value) return '请先处理上方确认'
   return '问问实验室怎么预约、开放时间...'
 })
@@ -183,10 +210,7 @@ const stateNotice = computed(() => {
     }
   }
   if (chat.phase === ChatPhase.DISABLED) {
-    return {
-      text: agentErrorText('AGENT_DISABLED'),
-      retry: false,
-    }
+    return { text: disabledText.value, retry: false }
   }
   if (chat.phase === ChatPhase.ERROR) {
     return {

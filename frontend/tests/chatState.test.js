@@ -184,6 +184,22 @@ test('disabled clears card', () => {
   assert.equal(state.card, null)
 })
 
+test('disabled keeps error code for client upgrade', () => {
+  const state = reduce(createChatState(), {
+    type: 'disabled',
+    code: 'CLIENT_UPGRADE_REQUIRED',
+  })
+  assert.equal(state.phase, ChatPhase.DISABLED)
+  assert.equal(state.card, null)
+  assert.equal(state.errorCode, 'CLIENT_UPGRADE_REQUIRED')
+})
+
+test('disabled without code clears error code', () => {
+  const state = reduce(createChatState(), { type: 'disabled' })
+  assert.equal(state.phase, ChatPhase.DISABLED)
+  assert.equal(state.errorCode, null)
+})
+
 test('error clears card', () => {
   let state = reduce(createChatState(), interruptCreate)
   state = reduce(state, { type: 'error', code: 'AGENT_RUNTIME_ERROR' })

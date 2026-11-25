@@ -21,6 +21,8 @@ const AGENT_ERROR_TEXT = {
   // L3.4：/state 与页面降级态
   WRITE_CHANNEL_NOT_READY: '写操作暂未开放，只能查询',
   STATE_UNAVAILABLE: '会话状态暂不可用，请稍后重试',
+  // L3.5：写通道全开时旧前端门禁
+  CLIENT_UPGRADE_REQUIRED: '页面版本过旧，请刷新后重试',
 }
 
 export function agentErrorText(code, fallbackMessage) {

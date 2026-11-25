@@ -62,11 +62,17 @@ def _sse_line(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _error_response(error_code: str) -> StreamingResponse:
-    """单帧 error SSE。结构和占位响应一样，只换 error_code。"""
+def _error_response(
+    error_code: str,
+    message: str | None = None,
+) -> StreamingResponse:
+    """单帧 error SSE。message 只放可展示的固定提示，不放内部信息。"""
 
     async def event_gen():
-        yield _sse_line({"type": "error", "error_code": error_code})
+        payload = {"type": "error", "error_code": error_code}
+        if message:
+            payload["message"] = message
+        yield _sse_line(payload)
 
     return StreamingResponse(
         event_gen(),
@@ -335,6 +341,12 @@ async def chat_stream(
         return _error_response("WRITE_CHANNEL_NOT_READY")
     if not settings.LAB_AGENT_ENABLED:
         return _placeholder_response()
+    # L3.5：写通道全开时，旧页面不能进写路径（不认识 interrupt，也不能批准/拒绝）
+    if _write_http_ready() and data.client != "l3":
+        return _error_response(
+            "CLIENT_UPGRADE_REQUIRED",
+            "页面版本过旧，请刷新后重试",
+        )
     return await _turn_response(
         current_user=current_user,
         token=token,
