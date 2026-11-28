@@ -123,6 +123,8 @@ def _read_sse(response: httpx.Response) -> dict:
                 calls[call_id] = {"name": str(event.get("name") or ""), "args_preview": preview}
             else:
                 calls[call_id]["args_preview"] = preview
+            if event.get("subagent_type"):
+                calls[call_id]["subagent_type"] = str(event["subagent_type"])
         elif kind == "error":
             errors.append(str(event.get("error_code") or "UNKNOWN"))
             if finished != "done":
@@ -134,9 +136,12 @@ def _read_sse(response: httpx.Response) -> dict:
     call_list = [calls[key] for key in order]
     delegations = []
     for call in call_list:
-        if call["name"] != "task" or not call["args_preview"]:
+        if call["name"] != "task":
             continue
-        found = re.search(r'"subagent_type"\s*:\s*"([^"]+)"', call["args_preview"])
+        if call.get("subagent_type"):
+            delegations.append(call["subagent_type"])
+            continue
+        found = re.search(r'"subagent_type"\s*:\s*"([^"]+)"', call.get("args_preview") or "")
         if found:
             delegations.append(found.group(1))
     return {

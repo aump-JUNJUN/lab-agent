@@ -89,6 +89,39 @@ def test_tool_events_and_chinese_label():
     assert len(end["preview"]) <= 122
 
 
+class _ChunkAI:
+    """只带 tool_call_chunks 的假 AI 消息，避开 AIMessage 对字段的限制。"""
+
+    type = "ai"
+    content = ""
+    tool_calls = []
+
+    def __init__(self, pieces):
+        self.tool_call_chunks = pieces
+
+
+def test_tool_args_merged_from_chunks():
+    """第一片只有 id/name，后续片只有 args 碎片；拼完整后才有非空 preview 和 subagent_type。"""
+    payload = json.dumps(
+        {"description": "查实验室", "subagent_type": "lab-analyst"},
+        ensure_ascii=False,
+    )
+    items = [
+        _msg(_ChunkAI([{"id": "call-task", "name": "task", "args": "", "index": 0}])),
+        _msg(_ChunkAI([{"id": None, "name": None, "args": payload, "index": 0}])),
+        _msg(_tool_result("task", "call-task", json.dumps({"ok": True}, ensure_ascii=False))),
+    ]
+    out = _run(_collect(items))
+    starts = [e for e in out if e.get("type") == "tool_start"]
+    args_events = [e for e in out if e.get("type") == "tool_args"]
+    assert len(starts) == 1
+    assert starts[0]["name"] == "task"
+    assert len(args_events) == 1
+    assert "lab-analyst" in args_events[0]["args_preview"]
+    assert args_events[0].get("subagent_type") == "lab-analyst"
+    assert args_events[0]["args_preview"] != "{}"
+
+
 def test_auth_expired_stops_without_done():
     invalidated = {"n": 0}
     err = json.dumps(

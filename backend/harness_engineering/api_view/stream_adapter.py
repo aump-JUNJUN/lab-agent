@@ -34,7 +34,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -240,19 +240,98 @@ def _split_message_chunk(chunk: Any) -> tuple[Any, dict]:
     return chunk, {}
 
 
-def _tool_calls_of(message: Any) -> list[dict]:
-    calls = list(getattr(message, "tool_calls", None) or [])
-    if calls:
-        return [c for c in calls if isinstance(c, dict)]
-    found: list[dict] = []
-    for piece in getattr(message, "tool_call_chunks", None) or []:
-        if not isinstance(piece, dict):
-            continue
-        call_id = piece.get("id") or ""
-        name = piece.get("name") or ""
-        if call_id and name:
-            found.append({"id": call_id, "name": name, "args": piece.get("args") or {}})
-    return found
+def _as_args_dict(raw: Any) -> dict | None:
+    """完整参数才返回 dict；分片未拼完返回 None。"""
+    if isinstance(raw, dict):
+        return raw
+    if raw is None:
+        return {}
+    text = str(raw).strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else {}
+
+
+@dataclass
+class _ToolCallArgBuffer:
+    """合并 tool_call_chunks。第一片有 id/name 时空参数；后续片只有 args 碎片。"""
+
+    by_index: dict[int, dict] = field(default_factory=dict)
+    started: set[str] = field(default_factory=set)
+    args_done: set[str] = field(default_factory=set)
+
+    def ingest(self, message: Any) -> list[dict]:
+        """产出 {phase, id, name, args}。phase=start 先发步骤条；phase=args 在参数完整后发。
+
+        流式消息常同时带空的 tool_calls 和 tool_call_chunks。有分片时只走分片合并，
+        否则会在第一片就用空 args 把 call_id 标成已发。
+        """
+        events: list[dict] = []
+        pieces = [
+            piece
+            for piece in (getattr(message, "tool_call_chunks", None) or [])
+            if isinstance(piece, dict)
+        ]
+        if not pieces:
+            complete = [
+                call
+                for call in (getattr(message, "tool_calls", None) or [])
+                if isinstance(call, dict)
+            ]
+            for call in complete:
+                call_id = str(call.get("id") or "")
+                name = str(call.get("name") or "")
+                if not call_id or not name:
+                    continue
+                args = _as_args_dict(call.get("args"))
+                if args is None:
+                    args = {}
+                if call_id not in self.started:
+                    self.started.add(call_id)
+                    events.append({"phase": "start", "id": call_id, "name": name, "args": args})
+                if call_id not in self.args_done:
+                    self.args_done.add(call_id)
+                    events.append({"phase": "args", "id": call_id, "name": name, "args": args})
+            return events
+
+        for piece in pieces:
+            if not isinstance(piece, dict):
+                continue
+            try:
+                index = int(piece.get("index") or 0)
+            except (TypeError, ValueError):
+                index = 0
+            slot = self.by_index.setdefault(
+                index, {"id": "", "name": "", "parts": []}
+            )
+            if piece.get("id"):
+                slot["id"] = str(piece["id"])
+            if piece.get("name"):
+                slot["name"] = str(piece["name"])
+            fragment = piece.get("args")
+            if isinstance(fragment, dict):
+                slot["parts"] = [json.dumps(fragment, ensure_ascii=False)]
+            elif fragment:
+                slot["parts"].append(str(fragment))
+
+            call_id = str(slot["id"] or "")
+            name = str(slot["name"] or "")
+            if call_id and name and call_id not in self.started:
+                self.started.add(call_id)
+                events.append({"phase": "start", "id": call_id, "name": name, "args": {}})
+
+            if not call_id or not name or call_id in self.args_done:
+                continue
+            args = _as_args_dict("".join(slot["parts"]))
+            if args is None:
+                continue
+            self.args_done.add(call_id)
+            events.append({"phase": "args", "id": call_id, "name": name, "args": args})
+        return events
 
 # _is_tool_message 为真时，这条是工具返回。结果预览从这里取，所以会吐出 完成：查询今日开放 和后面的 输出结果。
 def _is_tool_message(message: Any) -> bool:
@@ -364,7 +443,7 @@ async def adapt_graph_stream(
     interrupted = False
     seen_interrupt_ids: set[str] = set()
     write_events: list[dict] = []
-    seen_tool_starts: set[str] = set()  # 同一 call_id 的「开始」只发一次
+    tool_buf = _ToolCallArgBuffer()  # 分片参数拼完整后再发 tool_args
 
     try:
         async with aclosing(stream) as events:
@@ -473,32 +552,36 @@ async def adapt_graph_stream(
                                 buffered_text += text
 
                     # 工具调用：task →「委派分析」，lab_list →「查询实验室」。主图和子图都走这里。
-                    for call in _tool_calls_of(message):
-                        call_id = str(call.get("id") or "")
-                        name = str(call.get("name") or "")
-                        if not name or not call_id or call_id in seen_tool_starts:
+                    # 分片时先 start（空参数），参数拼完整后再发 tool_args；完整 tool_calls 则一次发齐。
+                    for call in tool_buf.ingest(message):
+                        call_id = str(call["id"])
+                        name = str(call["name"])
+                        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+                        if call["phase"] == "start":
+                            if trace is not None:
+                                trace.tool_start(name, call_id, args)
+                            yield {
+                                "type": "tool_start",
+                                "name": name,
+                                "label": _tool_label(name),
+                                "tool_call_id": call_id,
+                            }
                             continue
-                        seen_tool_starts.add(call_id)
-                        args = call.get("args")
-                        if trace is not None:
-                            trace.tool_start(name, call_id, args)
                         try:
                             args_preview = json.dumps(args, ensure_ascii=False)[:300]
                         except TypeError:
                             args_preview = str(args)[:300]
-                        label = _tool_label(name)
-                        yield {
-                            "type": "tool_start",
-                            "name": name,
-                            "label": label,
-                            "tool_call_id": call_id,
-                        }
-                        yield {
+                        tool_args = {
                             "type": "tool_args",
                             "name": name,
                             "tool_call_id": call_id,
                             "args_preview": args_preview,
                         }
+                        if name == "task":
+                            subagent_type = str(args.get("subagent_type") or "")
+                            if subagent_type:
+                                tool_args["subagent_type"] = subagent_type
+                        yield tool_args
 
 
                 # 工具返回：短 preview 进步骤条。AUTH_* / 上游不可用立刻停流，不再推 token 和 done。

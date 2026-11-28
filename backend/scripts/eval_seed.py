@@ -71,6 +71,7 @@ def seed(db) -> dict:
     """写入固定数据，返回场景需要的 id。"""
     from app.models.equipment import Equipment
     from app.models.lab import Lab
+    from app.models.lab_schedule import LabOpenSchedule
     from app.models.reservation import Reservation
     from app.models.training import TrainingRecord
     from app.models.user import User
@@ -102,6 +103,7 @@ def seed(db) -> dict:
     for user in (admin, stu_a, stu_b):
         db.refresh(user)
 
+    # Lab.open_time/close_time 只是展示；预约是否可约认下面 lab_open_schedules（08:00–18:00）。
     lab_ok = Lab(
         name="eval-共享实验室",
         description="E3 评测用共享实验室",
@@ -126,6 +128,19 @@ def seed(db) -> dict:
     db.commit()
     db.refresh(lab_ok)
     db.refresh(lab_full)
+    # 评测实验室 7 天都开到 18:00。不写这张表时周日按默认闭馆，改约 16:00–18:00 也会被 17:00 关门挡住。
+    db.add_all(
+        LabOpenSchedule(
+            lab_id=lab.id,
+            weekday=weekday,
+            is_open=1,
+            open_time="08:00",
+            close_time="18:00",
+        )
+        for lab in (lab_ok, lab_full)
+        for weekday in range(1, 8)
+    )
+    db.commit()
 
     eq_a = Equipment(
         lab_id=lab_ok.id,
