@@ -386,7 +386,7 @@ def test_rubric_goes_into_inputs_and_absence_omits_key():
         def __init__(self):
             self.inputs = None
 
-        async def astream(self, inputs, stream_mode=None, subgraphs=None):
+        async def astream(self, inputs, **kwargs):
             self.inputs = inputs
             yield (
                 (),
@@ -502,6 +502,60 @@ def test_no_checkpoint_key_keeps_full_input():
     assert "config" not in agent.kwargs
     assert len(agent.inputs["messages"]) == 3
     assert out[-1] == {"type": "done", "thread_id": "public-id", "interrupted": False}
+
+
+def test_run_config_carries_metadata():
+    """有存档且有 trace 时，astream 同时拿到 thread 和 LangSmith metadata。"""
+    from app.schemas.ai import ChatMessage
+    from harness_engineering.agent.schema import LabContext
+    from harness_engineering.api_view.trace_recorder import TurnTrace
+
+    class _RecordingAgent:
+        def __init__(self):
+            self.config = None
+
+        async def aget_state(self, config):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(values={})
+
+        async def astream(self, inputs, **kwargs):
+            self.config = kwargs.get("config")
+            yield ((), "values", {"messages": []})
+
+    agent = _RecordingAgent()
+    trace = TurnTrace(
+        ctx=LabContext(
+            user_id=7, username="s", name="s", role="student", today="2026-11-19"
+        ),
+        messages=[ChatMessage(role="user", content="hi")],
+        request_id="r1",
+        thread_id="t1",
+        model="m",
+        writer=None,
+    )
+    trace.mark_turn("message")
+
+    async def collect():
+        async for _ in sa.stream_agent_reply(
+            agent,
+            [ChatMessage(role="user", content="hi")],
+            thread_id="t1",
+            checkpoint_key="7:t1",
+            trace=trace,
+        ):
+            pass
+
+    _run(collect())
+    cfg = agent.config
+    assert cfg["metadata"]["request_id"] == "r1"
+    assert cfg["metadata"]["thread_id"] == "t1"
+    assert cfg["metadata"]["role"] == "student"
+    assert cfg["metadata"]["user_fp"] != "7"
+    assert len(cfg["metadata"]["user_fp"]) == 12
+    assert cfg["configurable"]["thread_id"] == "7:t1"
+    assert "message" in cfg["tags"]
+    assert cfg["run_name"] == "turn:message"
 
 
 def test_empty_checkpoint_still_sends_full_history():

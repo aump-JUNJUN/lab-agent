@@ -452,9 +452,11 @@ async def adapt_graph_stream(
                 _is_rubric_message 认出这类消息后，这里直接 continue，后面把正文变成 token、把工具调用变成步骤条的逻辑都不会跑到它。所以用户看不到「哪条标准没过」这类评分草稿，只能看到业务工具步骤和最终回答。
 
                 """
+                
                 # 评分草稿和反馈不进步骤条，也不进正文。
                 if _is_rubric_message(message, metadata):
                     continue
+
 
                 # 正文只收主图。子图模型字（子助手自己的推理）不进 token。
                 if _is_ai_message(message):
@@ -497,6 +499,7 @@ async def adapt_graph_stream(
                             "tool_call_id": call_id,
                             "args_preview": args_preview,
                         }
+
 
                 # 工具返回：短 preview 进步骤条。AUTH_* / 上游不可用立刻停流，不再推 token 和 done。
                 if _is_tool_message(message):
@@ -655,16 +658,28 @@ async def stream_agent_reply(
         async for event in stream_agent_reply(...):
             yield f"data: {json.dumps(event)}\\n\\n"
 
-    checkpoint_key 是内部 key。没有它就不传 config，LangGraph 不持久化，输入仍是全量消息。
+    checkpoint_key 是内部 key。没有它就不写 configurable，LangGraph 不持久化，输入仍是全量消息。
+    有 TurnTrace 时仍把 metadata / tags 放进 astream 的 config，供 LangSmith 过滤。
     """
-    config = (
+    # 只给 aget_state 用，避免把 metadata 传给 checkpointer 接口。
+    state_config = (
         {"configurable": {"thread_id": checkpoint_key}}
         if checkpoint_key
         else None
     )
+
+    run_config: dict[str, Any] = {}
+    if state_config is not None:
+        run_config.update(state_config)
+    if trace is not None:
+        meta = trace.run_metadata()
+        run_config["metadata"] = meta
+        run_config["tags"] = ["lab-agent", meta.get("turn_kind", "message")]
+        run_config["run_name"] = f"turn:{meta.get('turn_kind', 'message')}"
+
     baseline = (
-        await _load_baseline(agent, config)
-        if checkpoint_key and config is not None
+        await _load_baseline(agent, state_config)
+        if state_config is not None
         else _Baseline()
     )
     # 有历史只追加最后一条，避免全量消息在 checkpoint 后面再贴一遍。
@@ -672,8 +687,8 @@ async def stream_agent_reply(
     """
     再次校验的内容：
 
-    1. 有没有 checkpointer / config
-    config is None → CHECKPOINTER_UNAVAILABLE
+    1. 有没有 checkpointer / state_config
+    state_config is None → CHECKPOINTER_UNAVAILABLE
     没有存档配置就无法从断点恢复。
 
     2. 有没有待确认的暂停
@@ -703,7 +718,7 @@ async def stream_agent_reply(
                 trace.finish("error", code, code)
             return {"type": "error", "error_code": code}
 
-        if config is None:
+        if state_config is None:
             yield _stop("CHECKPOINTER_UNAVAILABLE")
             return
         held = baseline.interrupt if baseline.interrupted else pending
@@ -747,9 +762,9 @@ async def stream_agent_reply(
         "stream_mode": ["messages", "values"],
         "subgraphs": True,
     }
-    # 不传 config=None：L1 的假 Agent 只接受原来的参数。
-    if config is not None:
-        astream_kwargs["config"] = config
+    # 空 dict 不传：没存档也没 trace 时，假 Agent 仍只看到原来的参数。
+    if run_config:
+        astream_kwargs["config"] = run_config
 
 
     graph_stream = agent.astream(inputs, **astream_kwargs)  #这仅仅是一种输出方式内容

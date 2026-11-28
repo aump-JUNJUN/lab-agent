@@ -630,7 +630,7 @@ class _GraphAgent:
     def __init__(self):
         self.inputs = None
 
-    async def astream(self, inputs, stream_mode=None, subgraphs=None):
+    async def astream(self, inputs, **kwargs):
         from langchain_core.messages import AIMessage
 
         self.inputs = inputs
@@ -842,7 +842,7 @@ class _RubricAgent:
     def __init__(self):
         self.inputs = None
 
-    async def astream(self, inputs, stream_mode=None, subgraphs=None):
+    async def astream(self, inputs, **kwargs):
         from types import SimpleNamespace
 
         from langchain_core.messages import AIMessage

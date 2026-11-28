@@ -14,6 +14,7 @@ L0.6 本地黑匣子：一次成功进入 Agent 的请求，追加恰好一行�
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -199,6 +200,21 @@ class TurnTrace:
         call.latency_ms = latency
         call.result_preview = safe_preview(result, PREVIEW_RESULT)
         call.error_code = error_code
+
+    def run_metadata(self) -> dict[str, str]:
+        """给 LangSmith 的每轮元数据。
+
+        只放可过滤的短标识：不放 token、不放明文 user_id。
+        """
+        return {
+            "request_id": self.request_id,
+            "thread_id": self.thread_id,
+            "turn_kind": self._turn_kind,
+            "role": self._ctx.role,
+            "user_fp": hashlib.sha256(
+                str(self._ctx.user_id).encode("utf-8")
+            ).hexdigest()[:12],
+        }
 
     def mark_turn(self, kind: str, resume: Any = None) -> None:
         """记下这一轮是普通消息还是恢复。resume 只留类型和有没有附言，不留正文。"""

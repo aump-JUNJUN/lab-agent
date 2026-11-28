@@ -9,7 +9,7 @@
 四个函数各自那一行文档字符串是模型看到的工具说明，不要把内部流程写进去。
 """
 
-from __future__ import annotations
+
 
 import json
 from typing import Any, Literal

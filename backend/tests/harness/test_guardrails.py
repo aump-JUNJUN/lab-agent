@@ -175,7 +175,9 @@ def test_thread_id_echo_only_no_history_restore(db, monkeypatch):
             msgs = inputs.get("messages") or []
             assert len(msgs) == 1
             assert getattr(msgs[0], "content", None) == "本轮问题"
-            assert "config" not in kwargs
+            # 关存档时不注入 thread，追踪 metadata 可以单独出现。
+            cfg = kwargs.get("config") or {}
+            assert "configurable" not in cfg
             yield (
                 (),
                 "messages",

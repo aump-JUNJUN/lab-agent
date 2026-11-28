@@ -10,9 +10,10 @@ cryptography==50.0.1
 openai==3.14.1
 chromadb==1.5.9
 sentence-transformers==6.0.1
-langgraph==1.2.11
+langgraph==1.2.22
 langchain-openai==1.6.2
-langchain-core==1.6.3
+langchain-core==1.8.1
+langsmith==0.14.17
 pytest==8.3.5
 pytest-cov==6.0.0
 httpx==0.28.1
