@@ -96,7 +96,8 @@ class _ChunkAI:
     content = ""
     tool_calls = []
 
-    def __init__(self, pieces):
+    def __init__(self, pieces, message_id=None):
+        self.id = message_id
         self.tool_call_chunks = pieces
 
 
@@ -120,6 +121,79 @@ def test_tool_args_merged_from_chunks():
     assert "lab-analyst" in args_events[0]["args_preview"]
     assert args_events[0].get("subagent_type") == "lab-analyst"
     assert args_events[0]["args_preview"] != "{}"
+
+
+def test_tool_args_isolated_across_messages_same_index():
+    """两条 AI 消息都用 index=0 时，不能把 write_todos 的 parts 串进 task。"""
+    todos = json.dumps({"todos": [{"content": "x"}]}, ensure_ascii=False)
+    task = json.dumps(
+        {"subagent_type": "lab-analyst", "description": "查实验室"},
+        ensure_ascii=False,
+    )
+    items = [
+        _msg(
+            _ChunkAI(
+                [
+                    {"id": "call-todos", "name": "write_todos", "args": "", "index": 0},
+                    {"id": None, "name": None, "args": todos, "index": 0},
+                ],
+                message_id="msg-1",
+            )
+        ),
+        _msg(
+            _ChunkAI(
+                [
+                    {"id": "call-task", "name": "task", "args": "", "index": 0},
+                    {"id": None, "name": None, "args": task, "index": 0},
+                ],
+                message_id="msg-2",
+            )
+        ),
+        _msg(_tool_result("write_todos", "call-todos", json.dumps({"ok": True}, ensure_ascii=False))),
+        _msg(_tool_result("task", "call-task", json.dumps({"ok": True}, ensure_ascii=False))),
+    ]
+    out = _run(_collect(items))
+    args_events = [e for e in out if e.get("type") == "tool_args"]
+    by_name = {e["name"]: e for e in args_events}
+    assert "write_todos" in by_name
+    assert "task" in by_name
+    assert by_name["task"].get("subagent_type") == "lab-analyst"
+    assert "subagent_type" in by_name["task"]["args_preview"]
+    assert "todos" not in by_name["task"]["args_preview"]
+
+
+def test_tool_args_reset_when_message_id_missing():
+    """message.id 缺失时退回 index；call id 变化必须清掉旧 parts。"""
+    todos = json.dumps({"todos": [{"content": "x"}]}, ensure_ascii=False)
+    task = json.dumps(
+        {"subagent_type": "personal-analyst", "description": "查培训"},
+        ensure_ascii=False,
+    )
+    items = [
+        _msg(
+            _ChunkAI(
+                [
+                    {"id": "call-todos", "name": "write_todos", "args": "", "index": 0},
+                    {"id": None, "name": None, "args": todos, "index": 0},
+                ],
+                message_id=None,
+            )
+        ),
+        _msg(
+            _ChunkAI(
+                [
+                    {"id": "call-task", "name": "task", "args": "", "index": 0},
+                    {"id": None, "name": None, "args": task, "index": 0},
+                ],
+                message_id=None,
+            )
+        ),
+    ]
+    out = _run(_collect(items))
+    args_events = [e for e in out if e.get("type") == "tool_args" and e.get("name") == "task"]
+    assert len(args_events) == 1
+    assert args_events[0].get("subagent_type") == "personal-analyst"
+    assert "todos" not in args_events[0]["args_preview"]
 
 
 def test_auth_expired_stops_without_done():

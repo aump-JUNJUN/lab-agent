@@ -260,9 +260,19 @@ def _as_args_dict(raw: Any) -> dict | None:
 class _ToolCallArgBuffer:
     """合并 tool_call_chunks。第一片有 id/name 时空参数；后续片只有 args 碎片。"""
 
-    by_index: dict[int, dict] = field(default_factory=dict)
+    by_key: dict[tuple, dict] = field(default_factory=dict)
     started: set[str] = field(default_factory=set)
     args_done: set[str] = field(default_factory=set)
+
+    def _slot(self, message: Any, index: int, piece: dict) -> dict:
+        """按 (message.id, index) 分槽。message.id 缺失时退回 index；call id 变化时清旧 parts。"""
+        message_id = str(getattr(message, "id", "") or "")
+        key = (message_id, index) if message_id else ("", index)
+        slot = self.by_key.setdefault(key, {"id": "", "name": "", "parts": []})
+        call_id = str(piece.get("id") or "")
+        if call_id and slot["id"] and call_id != slot["id"]:
+            slot.update({"id": "", "name": "", "parts": []})
+        return slot
 
     def ingest(self, message: Any) -> list[dict]:
         """产出 {phase, id, name, args}。phase=start 先发步骤条；phase=args 在参数完整后发。
@@ -305,9 +315,7 @@ class _ToolCallArgBuffer:
                 index = int(piece.get("index") or 0)
             except (TypeError, ValueError):
                 index = 0
-            slot = self.by_index.setdefault(
-                index, {"id": "", "name": "", "parts": []}
-            )
+            slot = self._slot(message, index, piece)
             if piece.get("id"):
                 slot["id"] = str(piece["id"])
             if piece.get("name"):
@@ -326,7 +334,11 @@ class _ToolCallArgBuffer:
 
             if not call_id or not name or call_id in self.args_done:
                 continue
-            args = _as_args_dict("".join(slot["parts"]))
+            joined = "".join(slot["parts"])
+            # 还没有任何参数碎片时不要当成完整 {}；否则第一片空 args 会提前 args_done。
+            if not joined:
+                continue
+            args = _as_args_dict(joined)
             if args is None:
                 continue
             self.args_done.add(call_id)

@@ -46,7 +46,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = BACKEND_DIR / "scripts"
 EVAL_DIR = Path(__file__).resolve().parent
 CASES_PATH = EVAL_DIR / "cases.jsonl"
-DATASET_NAME = "lab-agent-l3-v1"
+DATASET_NAME = "lab-agent-l3-v2"
 REPETITIONS = 3
 ANSWER_THRESHOLD = 0.8
 # 这些键按多数票。answer 单独按通过率，health 单独按「一次 error 即失败」。
@@ -148,8 +148,12 @@ def _fingerprint(rows: list[dict]) -> list[tuple]:
     return sorted(signed)
 
 
-def eval_trajectory(expect: dict, actions: list[str]) -> list[str] | None:
-    """工具名。actions 是所有拍的 tool_start 合并结果，order 只在两个名字都出现时才比先后。"""
+def eval_trajectory(
+    expect: dict,
+    actions: list[str],
+    order_names: list[str] | None = None,
+) -> list[str] | None:
+    """工具名。must_call/forbid 看 stream actions；order 优先看 exec.order。"""
     if not any(key in expect for key in ("must_call", "forbid", "order")):
         return None
     problems = []
@@ -159,8 +163,9 @@ def eval_trajectory(expect: dict, actions: list[str]) -> list[str] | None:
     for name in expect.get("forbid") or []:
         if name in actions:
             problems.append(f"不该调用 {name}")
+    names = order_names if order_names is not None else actions
     for earlier, later in expect.get("order") or []:
-        if earlier in actions and later in actions and actions.index(earlier) > actions.index(later):
+        if earlier in names and later in names and names.index(earlier) > names.index(later):
             problems.append(f"{earlier} 应在 {later} 之前")
     return problems
 
@@ -179,18 +184,40 @@ def eval_delegation(expect: dict, names: list[str]) -> list[str] | None:
     return problems
 
 
+def _same(actual: object, wanted: object) -> bool:
+    if isinstance(wanted, (dict, list)):
+        return actual == wanted
+    return str(actual) == str(wanted)
+
+
 def _args_hit(calls: list[dict], tool: str, wanted: dict) -> bool:
-    """args_preview 只是 json.dumps 截到 300 字，按子串找关键字段，不做整包相等。"""
+    """优先比完整 args 字典；旧结果若只有 args_preview，仍按子串兜底。"""
     matched = [call for call in calls if call.get("name") == tool]
     for call in matched:
+        args = call.get("args")
+        if isinstance(args, dict) and args:
+            if all(_same(args.get(key), value) for key, value in wanted.items()):
+                return True
+            continue
         preview = call.get("args_preview") or ""
         if all(str(value) in preview for value in wanted.values()):
             return True
     return False
 
 
+def _has_args_expect(expect: dict) -> bool:
+    if "args" in expect:
+        return True
+    return any(
+        isinstance(beat, dict) and "args" in beat
+        for beat in (expect.get("beats") or [])
+    )
+
+
 def eval_args(expect: dict, outputs: dict, seed: dict) -> list[str] | None:
     """单拍读 outputs.args，对合并后的 calls。多拍读 beats[i].args，只对那一拍的 calls。"""
+    if not _has_args_expect(expect):
+        return None
     beats = expect.get("beats") or []
     per_beat = [beat.get("args") for beat in beats if isinstance(beat, dict)]
     if any(per_beat):
@@ -207,8 +234,6 @@ def eval_args(expect: dict, outputs: dict, seed: dict) -> list[str] | None:
                 if not _args_hit(calls, tool, wanted):
                     problems.append(f"第 {index} 拍 {tool} 参数未包含 {wanted}")
         return problems
-    if "args" not in expect:
-        return None
     problems = []
     for tool, fields in expect["args"].items():
         wanted = resolve(fields, seed)
@@ -333,6 +358,9 @@ def eval_db(expect: dict, actual: dict, seed: dict) -> list[str] | None:
 def eval_health(outputs: dict) -> list[str]:
     """没有期望键，每题都跑。done.interrupted 为 true 仍然算正常结束；state 拍不产生 done，不参与。"""
     problems = []
+    exec_info = outputs.get("exec") or {}
+    if exec_info.get("ok") is not True:
+        problems.append(f"内部执行未读到：{exec_info.get('error') or 'exec 缺失'}")
     if outputs.get("finished") != "done":
         problems.append(f"结束状态是 {outputs.get('finished')}")
     if outputs.get("errors"):
@@ -347,17 +375,47 @@ def eval_health(outputs: dict) -> list[str]:
     return problems
 
 
+def _dedupe(names: list[str]) -> list[str]:
+    found: list[str] = []
+    for name in names:
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
 # 下面八个是 LangSmith 的评估器入口。example 是数据集样例，run 是 target 这一次的实测。
 def trajectory_evaluator(run, example) -> dict:
-    return _score("trajectory", eval_trajectory(example.outputs or {}, (run.outputs or {}).get("actions") or []))
+    expect = example.outputs or {}
+    outputs = run.outputs or {}
+    exec_info = outputs.get("exec") or {}
+    if "order" in expect and exec_info.get("ok") is not True:
+        return _score("trajectory", [f"内部执行未读到：{exec_info.get('error') or '未知原因'}"])
+    order_names = exec_info.get("order") if exec_info.get("ok") else None
+    return _score(
+        "trajectory",
+        eval_trajectory(expect, outputs.get("actions") or [], order_names),
+    )
 
 
 def delegation_evaluator(run, example) -> dict:
-    return _score("delegation", eval_delegation(example.outputs or {}, (run.outputs or {}).get("delegations") or []))
+    expect = example.outputs or {}
+    if "subagent" not in expect and "forbid_subagent" not in expect:
+        return _score("delegation", None)
+    exec_info = (run.outputs or {}).get("exec") or {}
+    if exec_info.get("ok") is not True:
+        return _score("delegation", [f"内部执行未读到：{exec_info.get('error') or '未知原因'}"])
+    return _score("delegation", eval_delegation(expect, exec_info.get("delegations") or []))
 
 
 def args_evaluator(run, example) -> dict:
-    return _score("args", eval_args(example.outputs or {}, run.outputs or {}, (run.outputs or {}).get("seed") or {}))
+    expect = example.outputs or {}
+    if not _has_args_expect(expect):
+        return _score("args", None)
+    outputs = run.outputs or {}
+    exec_info = outputs.get("exec") or {}
+    if exec_info.get("ok") is not True:
+        return _score("args", [f"内部执行未读到：{exec_info.get('error') or '未知原因'}"])
+    return _score("args", eval_args(expect, outputs, outputs.get("seed") or {}))
 
 
 def interrupt_evaluator(run, example) -> dict:
@@ -436,11 +494,20 @@ def target(inputs: dict) -> dict:
 
     没写 beats 时当成一拍 message。message / approve / reject 走 SSE，state 只查会话、不产生 done。
     全部拍共用一个 thread_id。库在拍跑完后 rollback 再读，否则 MySQL 重复读快照会看不到写入。
+    delegation / args / order 从 checkpoint 读进 exec；stream 仍提供 answer / actions / interrupted。
     """
+    import time
+
     import eval_client
+    from checkpoint_reader import CheckpointReader, call_key, default_path
     from eval_seed import reset_tables, seed
+    from harness_engineering.api_view.checkpointer import checkpoint_key_for
 
     db = eval_client.SessionLocal()
+    reader: CheckpointReader | None = None
+    exec_ok = True
+    exec_error: str | None = None
+    seen: dict[str, dict] = {}
     try:
         reset_tables(db)
         info = seed(db)
@@ -455,34 +522,106 @@ def target(inputs: dict) -> dict:
             actions.append(item)
         token = eval_client.login(str(inputs["user"]))
         thread_id = f"eval-{inputs.get('id', 'case')}-{uuid.uuid4().hex[:8]}"
+        try:
+            reader = CheckpointReader(default_path())
+            checkpoint_key = checkpoint_key_for(_user_id(str(inputs["user"]), info), thread_id)
+        except Exception as exc:  # noqa: BLE001
+            exec_ok, exec_error, checkpoint_key = False, f"checkpoint 打开失败：{exc}", ""
+            reader = None
+
         beats = []
         for index, action in enumerate(actions):
             if action["action"] == "state":
                 beats.append({"state": eval_client.get_state(token, thread_id)})
-            else:
-                beats.append(eval_client.run_turn(token, thread_id, prompt_inputs, action, index))
+                continue
+
+            token_before = None
+            if exec_ok and reader is not None:
+                try:
+                    token_before = reader.latest_token(checkpoint_key)
+                except Exception as exc:  # noqa: BLE001
+                    exec_ok, exec_error = False, f"checkpoint 读取失败：{exc}"
+
+            beat = eval_client.run_turn(token, thread_id, prompt_inputs, action, index)
+            beats.append(beat)
+
+            if not exec_ok or reader is None:
+                continue
+
+            wrote = bool(beat.get("actions") or beat.get("answer") or beat.get("interrupted"))
+            if wrote and reader.latest_token(checkpoint_key) == token_before:
+                time.sleep(0.3)
+                if reader.latest_token(checkpoint_key) == token_before:
+                    exec_ok = False
+                    exec_error = f"第 {index} 拍 done 后仍无新 checkpoint"
+                    continue
+
+            snap = reader.snapshot(checkpoint_key)
+            if not snap["ok"]:
+                exec_ok, exec_error = False, snap["error"]
+                continue
+            for call in snap["calls"]:
+                key = call_key(call)
+                if key not in seen:
+                    seen[key] = {**call, "beat": index}
+
         # 评测进程和 8001 不是同一个连接。先结束本事务，下一句 SELECT 才能看见对方的提交。
         db.rollback()
         after = eval_client.snapshot(db)
+
+        if exec_ok and reader is not None:
+            last_streamed = max(
+                (index for index, beat in enumerate(beats) if "interrupted" in beat),
+                default=None,
+            )
+            if last_streamed is not None:
+                snap = reader.snapshot(checkpoint_key)
+                if not snap["ok"]:
+                    exec_ok, exec_error = False, snap["error"]
+                else:
+                    for call in snap["calls"]:
+                        key = call_key(call)
+                        if key not in seen:
+                            seen[key] = {**call, "beat": last_streamed}
     finally:
         db.close()
+        if reader is not None:
+            reader.close()
+
+    exec_info = {
+        "ok": exec_ok,
+        "error": exec_error,
+        "delegations": _dedupe(
+            [
+                str(c["args"].get("subagent_type"))
+                for c in seen.values()
+                if c.get("name") == "task"
+                and c.get("graph") == "main"
+                and isinstance(c.get("args"), dict)
+                and c["args"].get("subagent_type")
+            ]
+        )
+        if exec_ok
+        else [],
+        "calls": list(seen.values()) if exec_ok else [],
+        "order": [c["name"] for c in seen.values()] if exec_ok else [],
+    }
+
+    for index, beat in enumerate(beats):
+        if "state" in beat:
+            continue
+        beat["calls"] = [c for c in exec_info["calls"] if c.get("beat") == index]
 
     # state 拍没有 interrupted。中断数组只从产生了 done 的拍里抽，和题目里的 beats[i].interrupted 对齐。
     streamed = [beat for beat in beats if "interrupted" in beat]
     merged_actions: list[str] = []
-    merged_calls: list[dict] = []
-    merged_delegations: list[str] = []
     merged_answer: list[str] = []
     merged_errors: list[str] = []
     for beat in streamed:
         merged_actions.extend(beat.get("actions") or [])
-        merged_calls.extend(beat.get("calls") or [])
-        merged_delegations.extend(beat.get("delegations") or [])
         if beat.get("answer"):
             merged_answer.append(beat["answer"])
         merged_errors.extend(beat.get("errors") or [])
-    # 顶层 actions / calls / delegations / answer 是各拍合并，给 must_call 这类跨拍断言用。
-    # finished 看产生了 done 的拍：有一拍不是 done，就留下最后一拍的 error 或 none。
     finished = "done" if streamed and all(beat.get("finished") == "done" for beat in streamed) else (
         streamed[-1].get("finished") if streamed else "none"
     )
@@ -491,8 +630,9 @@ def target(inputs: dict) -> dict:
         "beats": beats,
         "interrupted": [beat.get("interrupted") for beat in streamed],
         "actions": merged_actions,
-        "calls": merged_calls,
-        "delegations": merged_delegations,
+        "calls": exec_info["calls"],
+        "delegations": exec_info["delegations"],
+        "exec": exec_info,
         "answer": "\n".join(merged_answer),
         "errors": merged_errors,
         "finished": finished,
@@ -636,6 +776,9 @@ def run_experiment() -> int:
 
 def self_check() -> int:
     """用假数据走比对函数。不连模型、数据库和 LangSmith。"""
+    import msgpack
+    from checkpoint_reader import message_fields
+
     seed = {
         "tomorrow": "2099-01-02",
         "student_a": "eval_stu_a",
@@ -677,6 +820,11 @@ def self_check() -> int:
         {"must_call": ["reservation_create"], "order": [["reservation_check_availability", "reservation_create"]]},
         ["reservation_check_availability", "reservation_create"],
     )
+    order_by_exec = eval_trajectory(
+        {"order": [["reservation_check_availability", "reservation_create"]]},
+        ["reservation_create", "reservation_check_availability"],
+        ["reservation_check_availability", "reservation_create"],
+    )
     interrupted = eval_interrupt({"interrupted": True}, [True])
     missing_done = eval_interrupt({"interrupted": False}, [None])
     beats_ok = eval_interrupt({"beats": [{"interrupted": True}, {"interrupted": False}]}, [True, False])
@@ -686,21 +834,60 @@ def self_check() -> int:
     )
     args_ok = eval_args(
         {"args": {"reservation_create": {"lab_id": "{lab_ok_id}", "start_time": "14:00"}}},
-        {"calls": [{"name": "reservation_create", "args_preview": '{"lab_id": 3, "start_time": "14:00"}'}]},
+        {"calls": [{"name": "reservation_create", "args": {"lab_id": 3, "start_time": "14:00"}}]},
         seed,
     )
-    health_ok = eval_health({"finished": "done", "errors": [], "beats": [{"finished": "done", "errors": []}]})
+    args_miss = eval_args(
+        {"args": {"reservation_create": {"lab_id": "{lab_ok_id}", "start_time": "14:00"}}},
+        {"calls": [{"name": "reservation_create", "args": {"lab_id": 3, "start_time": "15:00"}}]},
+        seed,
+    )
+    health_ok = eval_health(
+        {
+            "finished": "done",
+            "errors": [],
+            "beats": [{"finished": "done", "errors": []}],
+            "exec": {"ok": True},
+        }
+    )
+    health_exec_bad = eval_health(
+        {
+            "finished": "done",
+            "errors": [],
+            "beats": [{"finished": "done", "errors": []}],
+            "exec": {"ok": False, "error": "库不存在"},
+        }
+    )
+    payload = msgpack.packb(
+        ["langchain_core.messages.ai", "AIMessage", {"type": "ai", "name": "lab-analyst", "tool_calls": []}],
+        use_bin_type=True,
+    )
+    fields = message_fields(("lc", payload))
+    skip_delegation = delegation_evaluator(
+        type("R", (), {"outputs": {"exec": {"ok": False, "error": "x"}}})(),
+        type("E", (), {"outputs": {}})(),
+    )
+    skip_args = args_evaluator(
+        type("R", (), {"outputs": {"exec": {"ok": False, "error": "x"}, "seed": seed}})(),
+        type("E", (), {"outputs": {}})(),
+    )
     checks = {
         "库未变": same == [],
         "状态变化算变了": bool(changed),
         "新预约字段": booked == [],
         "顺序": order_ok == [],
+        "顺序看 exec.order": order_by_exec == [],
         "中断": interrupted == [],
         "没有 done 不算 false": bool(missing_done),
         "多拍中断": beats_ok == [],
         "state": state_ok == [],
-        "参数子串": args_ok == [],
+        "参数字段相等": args_ok == [],
+        "参数字段不等": bool(args_miss),
         "健康": health_ok == [],
+        "exec.ok=false 健康红": bool(health_exec_bad),
+        "message_fields": isinstance(fields, dict) and fields.get("name") == "lab-analyst",
+        "无 subagent 期望跳过": skip_delegation.get("comment") == "未写期望，跳过",
+        "无 args 期望跳过": skip_args.get("comment") == "未写期望，跳过",
     }
     for name, ok in checks.items():
         print(f"{'PASS' if ok else 'FAIL'} {name}")
