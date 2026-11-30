@@ -174,30 +174,36 @@ const listRef = ref()
 const inputLocked = computed(() => isInputLocked(chat.phase, loading.value))
 const newChatDisabled = computed(() => loading.value)
 
+// 仅「再拉 /state 有意义」的错误码才展示「重新连接」
+const STATE_RETRY_CODES = new Set(['STATE_UNAVAILABLE', 'CHECKPOINTER_UNAVAILABLE'])
+
 // AGENT_DISABLED / CLIENT_UPGRADE_REQUIRED 共用 DISABLED，靠 errorCode 区分文案
 const disabledText = computed(() =>
   agentErrorText(chat.errorCode || 'AGENT_DISABLED'),
 )
 
-const inputHint = computed(() => {
-  if (chat.phase === ChatPhase.DISABLED) {
-    return disabledText.value
+/** 状态说明只出在 hint；锁定期 placeholder 为空，避免双行。AWAITING 优先于 loading。 */
+const lockCopy = computed(() => {
+  const phase = chat.phase
+  if (phase === ChatPhase.DISABLED) {
+    return { hint: disabledText.value, placeholder: '' }
   }
-  if (inputLocked.value) {
-    return '请先处理上方确认'
+  if (phase === ChatPhase.RESUMING) {
+    return { hint: '正在提交确认…', placeholder: '' }
   }
-  return ''
+  if (phase === ChatPhase.AWAITING) {
+    return chat.card
+      ? { hint: '请先处理上方确认', placeholder: '' }
+      : { hint: '', placeholder: '' }
+  }
+  if (phase === ChatPhase.STREAMING || loading.value) {
+    return { hint: '请等待回复', placeholder: '' }
+  }
+  return { hint: '', placeholder: '问问实验室怎么预约、开放时间...' }
 })
 
-const inputPlaceholder = computed(() => {
-  if (chat.phase === ChatPhase.DISABLED) {
-    return chat.errorCode === 'CLIENT_UPGRADE_REQUIRED'
-      ? '请刷新页面'
-      : '智能助手暂时关闭'
-  }
-  if (inputLocked.value) return '请先处理上方确认'
-  return '问问实验室怎么预约、开放时间...'
-})
+const inputHint = computed(() => lockCopy.value.hint)
+const inputPlaceholder = computed(() => lockCopy.value.placeholder)
 
 const stateNotice = computed(() => {
   if (chat.phase === ChatPhase.EXPIRED) {
@@ -213,9 +219,10 @@ const stateNotice = computed(() => {
     return { text: disabledText.value, retry: false }
   }
   if (chat.phase === ChatPhase.ERROR) {
+    const code = chat.errorCode || 'STATE_UNAVAILABLE'
     return {
-      text: agentErrorText(chat.errorCode || 'STATE_UNAVAILABLE'),
-      retry: !!threadId.value,
+      text: agentErrorText(code),
+      retry: STATE_RETRY_CODES.has(code) && !!threadId.value,
     }
   }
   if (chat.errorCode === 'INVALID_THREAD_ID') {

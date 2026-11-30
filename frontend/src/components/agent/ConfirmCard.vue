@@ -68,7 +68,7 @@ const props = defineProps({
   // L3.2 固定 false；L3.3 打开后才真正 emit
   actionsEnabled: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
-  hint: { type: String, default: '确认功能即将接通，当前不会提交' },
+  hint: { type: String, default: '' },
 })
 const emit = defineEmits(['approve', 'reject'])
 
