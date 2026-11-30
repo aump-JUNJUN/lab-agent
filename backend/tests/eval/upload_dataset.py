@@ -2,7 +2,7 @@
 from pathlib import Path
 from langsmith import Client
 
-DATASET_NAME = "lab-agent-l3-v2"
+DATASET_NAME = "lab-agent-l3-v3"
 CASES = Path("tests/eval/cases.jsonl")
 
 client = Client()

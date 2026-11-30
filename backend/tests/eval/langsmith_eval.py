@@ -46,7 +46,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = BACKEND_DIR / "scripts"
 EVAL_DIR = Path(__file__).resolve().parent
 CASES_PATH = EVAL_DIR / "cases.jsonl"
-DATASET_NAME = "lab-agent-l3-v2"
+DATASET_NAME = "lab-agent-l3-v3"
 REPETITIONS = 3
 ANSWER_THRESHOLD = 0.8
 # 这些键按多数票。answer 单独按通过率，health 单独按「一次 error 即失败」。

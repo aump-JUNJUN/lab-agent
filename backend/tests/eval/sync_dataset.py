@@ -7,7 +7,7 @@ from pathlib import Path
 
 from langsmith import Client
 
-DATASET_NAME = "lab-agent-l3-v2"
+DATASET_NAME = "lab-agent-l3-v3"
 CASES = Path(__file__).with_name("cases.jsonl")
 
 
