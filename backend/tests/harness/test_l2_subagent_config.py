@@ -141,3 +141,20 @@ def test_broken_clerk_yaml_fails_when_write_enabled(tmp_path, monkeypatch):
     with pytest.raises(AgentUnavailable) as exc:
         loader.load_subagent_configs(write_enabled=True)
     assert "reservation_clerk.yaml" in str(exc.value)
+
+
+def test_clerk_prompt_uses_hitl_card_not_text_confirmation():
+    configs = loader.load_subagent_configs(write_enabled=True)
+    cfg = next(c for c in configs if c["name"] == "reservation-clerk")
+    prompt = cfg["system_prompt"]
+    description = cfg["description"]
+
+    # 旧口径不能回潮
+    assert "学生确认前不得调用任何写工具" not in prompt
+    assert "只在学生明确确认后" not in description
+    assert "等待确认" not in description
+
+    # 新契约在场
+    assert "确认卡" in prompt
+    assert "同一回合" in prompt
+    assert "不调用写工具" in prompt  # 不可办段
