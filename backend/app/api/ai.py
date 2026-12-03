@@ -1,4 +1,4 @@
-"""AI 对话入口：SSE 聊天流 + L2.5 的恢复与状态查询。
+"""AI 对话入口：SSE 聊天流 + 恢复与状态查询。
 
 本文件在整条链上的位置（第三层）：
 
@@ -10,11 +10,11 @@
     ↓
   Agent.astream / Command(resume=...)
 
-L2.5 只在这里把「图已经停住」翻译成接口协议：
-- stream：普通消息或带 resume 字段的恢复，都推 SSE
+接口职责（L5.0 收口后无双入口）：
+- stream：普通聊天，推 SSE；body 不得带 resume
 - resume：路径上带 thread_id，请求体只有 approve/reject
 - state：只读查询，不造 Agent，返回 JSON
-写通道 HTTP 开关默认仍关；前端真正点批准留给后续层。
+写通道 HTTP 开关默认仍关；前端真正点批准留给写路径门禁。
 """
 
 from __future__ import annotations
@@ -343,16 +343,13 @@ async def chat_stream(
     data: ChatRequest,
     auth: tuple[User, str] = Depends(get_current_user_and_token),
 ):
-    """普通聊天流。也可以在 body 里带 resume，和专用恢复接口走同一条路径。其实更像是暂时兼容性路径。
+    """普通聊天流。只接受 messages；恢复走 POST /chat/{thread_id}/resume。
 
-    messages 与 resume 互斥，校验在 ChatRequest 里完成。
-    没带 thread_id 时服务端签发一个；前端要跨轮恢复，必须把这个公开号存住。
+    messages 校验在 ChatRequest。没带 thread_id 时服务端签发一个；
+    前端要跨轮续聊 / 恢复，必须把这个公开号存住。
     """
     current_user, token = auth
     _reject_non_student(current_user)
-    # 恢复属于写路径：HTTP 通道没开时，不要让旧前端半路走进去。
-    if data.resume is not None and not _write_http_ready():
-        return _error_response("WRITE_CHANNEL_NOT_READY")
     # 开了写装配却没开 HTTP：只读聊天也不放行，避免图能停、页面却看不懂 interrupt。
     if settings.LAB_AGENT_WRITE_ENABLED and not settings.LAB_AGENT_WRITE_HTTP_ENABLED:
         return _error_response("WRITE_CHANNEL_NOT_READY")
@@ -364,13 +361,15 @@ async def chat_stream(
             "CLIENT_UPGRADE_REQUIRED",
             "页面版本过旧，请刷新后重试",
         )
+
     return await _turn_response(
-        current_user=current_user,
-        token=token,
-        messages=data.messages,
-        thread_id=data.thread_id or uuid4().hex,
-        resume=data.resume,
+        current_user=current_user,  # JWT 用户；拼 LabContext / checkpoint key
+        token=token,  # 原 JWT；Agent 缓存指纹 + 工具调业务 API
+        messages=data.messages,  # 本轮对话；ChatRequest 已保证非空且末条为 user
+        thread_id=data.thread_id or uuid4().hex,  # 公开会话号；没带则服务端签发，前端须存住跨轮用
+        resume=None,  # stream 不做恢复；批准/拒绝只走 /resume
     )
+
 
 
 @router.post("/chat/{thread_id}/resume")
@@ -379,7 +378,7 @@ async def chat_resume(
     data: ResumeDecision,
     auth: tuple[User, str] = Depends(get_current_user_and_token),
 ):
-    """恢复一次暂停。路径上带会话号，请求体只有 approve / reject。   等前端恢复之后，应该全部交由这个接口处理
+    """恢复一次暂停的唯一入口。路径上带会话号，请求体只有 approve / reject。
 
     edit 能通过请求模型，但适配器会拒绝并回 DECISION_NOT_ALLOWED；
     改参应走「拒绝 + 重新说需求 + 第二次中断」。

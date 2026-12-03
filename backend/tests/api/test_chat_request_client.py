@@ -1,4 +1,4 @@
-"""L3.1 ChatRequest.client 兼容字段测试。"""
+"""L3.1 ChatRequest.client 兼容字段；L5.0 ChatRequest 不再承载 resume。"""
 
 import pytest
 from pydantic import ValidationError
@@ -35,15 +35,26 @@ def test_client_does_not_bypass_message_validation():
         ChatRequest(messages=[], client="l3")
 
 
-def test_client_allowed_on_resume_shape():
-    req = ChatRequest(
-        thread_id="abc",
-        resume=ResumeDecision(type="reject"),
-        client="l3",
-    )
-    assert req.client == "l3"
+def test_chat_request_rejects_resume_field():
+    with pytest.raises(ValidationError):
+        ChatRequest(
+            messages=_messages(),
+            thread_id="abc",
+            resume=ResumeDecision(type="reject"),
+            client="l3",
+        )
 
 
 def test_resume_decision_does_not_accept_client():
     with pytest.raises(ValidationError):
         ResumeDecision(type="approve", client="l3")
+
+
+def test_resume_approve_rejects_message():
+    with pytest.raises(ValidationError):
+        ResumeDecision(type="approve", message="附言")
+
+
+def test_resume_edit_requires_args():
+    with pytest.raises(ValidationError):
+        ResumeDecision(type="edit")

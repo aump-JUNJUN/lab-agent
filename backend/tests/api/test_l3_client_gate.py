@@ -314,7 +314,8 @@ def test_unknown_client_422(db, monkeypatch):
     assert calls == []
 
 
-def test_resume_body_old_client_blocked(db, monkeypatch):
+def test_stream_rejects_resume_field(db, monkeypatch):
+    """L5.0：stream body 不得带 resume（422），与 client 门禁无关。"""
     _set_flags(monkeypatch, agent=True, write=True, http=True)
     calls = []
     monkeypatch.setattr(ai_api, "_turn_response", _fake_turn_response(calls))
@@ -322,17 +323,17 @@ def test_resume_body_old_client_blocked(db, monkeypatch):
     client = TestClient(_build_app(db))
     token = _login(client)
 
-    body = _stream_chat(
-        client,
-        token,
-        {
+    res = client.post(
+        "/api/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
             "thread_id": "t1",
             "resume": {"type": "approve"},
+            "client": "l3",
         },
     )
 
-    events = _parse_sse(body)
-    assert events[0]["error_code"] == "CLIENT_UPGRADE_REQUIRED"
+    assert res.status_code == 422
     assert calls == []
 
 

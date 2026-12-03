@@ -125,11 +125,13 @@ def test_cross_day_expires():
     assert interrupt_expired(item, now=datetime.now(timezone.utc), today=today, ttl_seconds=0)
 
 
-def test_chat_request_resume_excludes_messages():
-    ChatRequest(
-        thread_id="abc",
-        resume=ResumeDecision(type="reject", message="改时间"),
-    )
+def test_chat_request_rejects_resume_field():
+    """L5.0：恢复只走 /resume；ChatRequest 禁止 resume 字段。"""
+    with pytest.raises(ValidationError):
+        ChatRequest(
+            thread_id="abc",
+            resume=ResumeDecision(type="reject", message="改时间"),
+        )
     with pytest.raises(ValidationError):
         ChatRequest(
             thread_id="abc",

@@ -1,4 +1,4 @@
-"""L2.5/L2.7 API：stream resume、/resume、/state。假 Agent，不连 LLM。"""
+"""L2.5/L2.7 API：/resume、/state；stream 只测普通聊天与拒绝 resume 字段。假 Agent，不连 LLM。"""
 
 from __future__ import annotations
 
@@ -94,48 +94,17 @@ def _resume_body(client, token, thread_id, payload):
         return "".join(res.iter_text())
 
 
-# ----- /chat/stream resume -----
+# ----- /chat/stream：L5.0 后禁止 body 带 resume -----
 
 
-def test_stream_resume_requires_write_http(db, monkeypatch):
-    settings.LAB_AGENT_ENABLED = True
-    settings.LAB_AGENT_WRITE_ENABLED = True
-    settings.LAB_AGENT_WRITE_HTTP_ENABLED = False
+def test_stream_rejects_resume_field(db, monkeypatch):
+    """ChatRequest extra=forbid：stream 带 resume → 422，不进恢复支路。"""
+    _flags_on(monkeypatch)
     make_student(db)
     client = TestClient(build_app(db))
     token = login(client)
     loader = _ResumeLoader()
     patch_loader(monkeypatch, loader)
-    body = _stream_body(
-        client,
-        token,
-        {"thread_id": "t1", "resume": {"type": "approve"}},
-    )
-    events = parse_sse(body)
-    assert events[0]["error_code"] == "WRITE_CHANNEL_NOT_READY"
-    assert loader.built == 0
-    _flags_off()
-
-
-def test_stream_resume_requires_thread_id(db, monkeypatch):
-    _flags_on(monkeypatch)
-    make_student(db)
-    client = TestClient(build_app(db))
-    token = login(client)
-    res = client.post(
-        "/api/ai/chat/stream",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"resume": {"type": "approve"}},
-    )
-    assert res.status_code == 422
-    _flags_off()
-
-
-def test_stream_resume_rejects_messages(db, monkeypatch):
-    _flags_on(monkeypatch)
-    make_student(db)
-    client = TestClient(build_app(db))
-    token = login(client)
     res = client.post(
         "/api/ai/chat/stream",
         headers={"Authorization": f"Bearer {token}"},
@@ -143,13 +112,16 @@ def test_stream_resume_rejects_messages(db, monkeypatch):
             "thread_id": "t1",
             "messages": [{"role": "user", "content": "hi"}],
             "resume": {"type": "approve"},
+            "client": "l3",
         },
     )
     assert res.status_code == 422
+    assert loader.built == 0
     _flags_off()
 
 
-def test_stream_approve_body_rejected_message(db, monkeypatch):
+def test_stream_rejects_resume_only_body(db, monkeypatch):
+    """旧兼容形态（仅 resume、无 messages）同样 422。"""
     _flags_on(monkeypatch)
     make_student(db)
     client = TestClient(build_app(db))
@@ -157,114 +129,9 @@ def test_stream_approve_body_rejected_message(db, monkeypatch):
     res = client.post(
         "/api/ai/chat/stream",
         headers={"Authorization": f"Bearer {token}"},
-        json={
-            "thread_id": "t1",
-            "resume": {"type": "approve", "message": "附言"},
-        },
+        json={"thread_id": "t1", "resume": {"type": "approve"}, "client": "l3"},
     )
     assert res.status_code == 422
-    _flags_off()
-
-
-def test_stream_edit_without_args(db, monkeypatch):
-    _flags_on(monkeypatch)
-    make_student(db)
-    client = TestClient(build_app(db))
-    token = login(client)
-    res = client.post(
-        "/api/ai/chat/stream",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"thread_id": "t1", "resume": {"type": "edit"}},
-    )
-    assert res.status_code == 422
-    _flags_off()
-
-
-def test_stream_resume_no_pending(db, monkeypatch):
-    _flags_on(monkeypatch)
-    user = make_student(db)
-    client = TestClient(build_app(db))
-    token = login(client)
-    patch_pending(monkeypatch, {})
-    patch_loader(monkeypatch, _ResumeLoader())
-    body = _stream_body(
-        client,
-        token,
-        {"thread_id": "t1", "resume": {"type": "approve"}},
-    )
-    events = parse_sse(body)
-    assert any(e.get("error_code") == "NO_PENDING_INTERRUPT" for e in events)
-    _flags_off()
-
-
-def test_stream_resume_expired(db, monkeypatch):
-    _flags_on(monkeypatch)
-    user = make_student(db)
-    client = TestClient(build_app(db))
-    token = login(client)
-    key = f"{user.id}:t1"
-    patch_pending(
-        monkeypatch,
-        {
-            key: make_pending(
-                created_at=datetime.now(timezone.utc) - timedelta(days=1)
-            )
-        },
-    )
-    patch_loader(monkeypatch, _ResumeLoader())
-    body = _stream_body(
-        client,
-        token,
-        {"thread_id": "t1", "resume": {"type": "approve"}},
-    )
-    events = parse_sse(body)
-    assert any(e.get("error_code") == "INTERRUPT_EXPIRED" for e in events)
-    _flags_off()
-
-
-def test_stream_resume_edit_not_allowed(db, monkeypatch):
-    _flags_on(monkeypatch)
-    user = make_student(db)
-    client = TestClient(build_app(db))
-    token = login(client)
-    key = f"{user.id}:t1"
-    patch_pending(monkeypatch, {key: make_pending()})
-    loader = _ResumeLoader()
-    patch_loader(monkeypatch, loader)
-    body = _stream_body(
-        client,
-        token,
-        {
-            "thread_id": "t1",
-            "resume": {"type": "edit", "args": {"lab_id": 2}},
-        },
-    )
-    events = parse_sse(body)
-    assert any(e.get("error_code") == "DECISION_NOT_ALLOWED" for e in events)
-    assert loader.agent.inputs is None
-    _flags_off()
-
-
-def test_stream_resume_approve_calls_command(db, monkeypatch):
-    from langgraph.types import Command
-
-    _flags_on(monkeypatch)
-    user = make_student(db)
-    client = TestClient(build_app(db))
-    token = login(client)
-    key = f"{user.id}:t1"
-    patch_pending(monkeypatch, {key: make_pending()})
-    loader = _ResumeLoader()
-    patch_loader(monkeypatch, loader)
-    body = _stream_body(
-        client,
-        token,
-        {"thread_id": "t1", "resume": {"type": "approve"}},
-    )
-    events = parse_sse(body)
-    assert isinstance(loader.agent.inputs, Command)
-    assert events[-1]["type"] == "done"
-    assert events[-1]["interrupted"] is False
     _flags_off()
 
 
