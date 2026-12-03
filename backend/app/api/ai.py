@@ -257,6 +257,7 @@ async def _turn_response(
 
                     # 每请求读一次。配置坏了返回 None，问答照常，不把 rubric 文本写进 SSE。
                     # 跟随「图里有没有写工具」，不是 WRITE_HTTP 发布门禁。
+                    # 有 rubric 也 stream：边生成边推；偶发修订可能把初稿+终稿拼在一起。
                     rubric = load_rubric(
                         write_enabled=settings.LAB_AGENT_WRITE_ENABLED
                     )
@@ -266,7 +267,7 @@ async def _turn_response(
                         thread_id=thread_id,
                         checkpoint_key=checkpoint_key,
                         resume=resume,
-                        token_mode="buffered" if rubric else "stream",
+                        token_mode="stream",
                         on_auth_expired=lambda: loader.invalidate(ctx, token),
                         trace=trace,
                         rubric=rubric,

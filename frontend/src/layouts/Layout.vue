@@ -43,7 +43,7 @@
               <el-icon><icon-menu /></el-icon>
               <span>系统首页</span>
             </el-menu-item>
-            <el-menu-item index="/manager/ai-chat">
+            <el-menu-item index="/manager/ai-chat" v-if="userInfo?.role === 'student'">
               <el-icon><ChatDotRound /></el-icon>
               <span>AI智能助手</span>
             </el-menu-item>

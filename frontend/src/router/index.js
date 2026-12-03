@@ -1,4 +1,4 @@
-import { getToken } from '@/utils/auth'
+import { getToken, getUserInfo } from '@/utils/auth'
 import { createRouter, createWebHistory } from 'vue-router'
 
 const router = createRouter({
@@ -43,7 +43,8 @@ const router = createRouter({
         {
           path: 'ai-chat',
           name: 'AIChat',
-          component: () => import('@/views/AIChat.vue')
+          component: () => import('@/views/AIChat.vue'),
+          meta: { roles: ['student'] }
         }
       ]
     },
@@ -52,15 +53,25 @@ const router = createRouter({
   ]
 })
 
-// 路由守卫：验证token
-router.beforeEach((to, from) => {
-  const token = getToken()
-
+// 路由守卫：验证 token；带 roles 的页面再按角色放行
+router.beforeEach((to) => {
   if (to.path === '/login' || to.path === '/register') {
     return true
-  } else {
-    return token ? true : '/login'
   }
+
+  if (!getToken()) {
+    return '/login'
+  }
+
+  const roles = to.meta?.roles
+  if (Array.isArray(roles) && roles.length) {
+    const role = getUserInfo()?.role
+    if (!roles.includes(role)) {
+      return '/manager/home'
+    }
+  }
+
+  return true
 })
 
 export default router

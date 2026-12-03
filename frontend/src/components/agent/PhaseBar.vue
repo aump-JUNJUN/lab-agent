@@ -22,16 +22,28 @@ const props = defineProps({
   phase: { type: String, default: '' }
 })
 
-const steps = [
-  { key: 'thinking', label: '思考' },
-  { key: 'planning', label: '规划' },
-  { key: 'executing', label: '执行' },
-  { key: 'reviewing', label: '审查' },
-  { key: 'result', label: '完成' }
-]
+/** 默认不展示「审查」；仅确认卡（reviewing）时插入，避免只读题卡在执行→审查空窗 */
+const steps = computed(() => {
+  const base = [
+    { key: 'thinking', label: '思考' },
+    { key: 'planning', label: '规划' },
+    { key: 'executing', label: '执行' },
+    { key: 'result', label: '完成' }
+  ]
+  if (props.phase === 'reviewing') {
+    return [
+      base[0],
+      base[1],
+      base[2],
+      { key: 'reviewing', label: '审查' },
+      base[3]
+    ]
+  }
+  return base
+})
 
 const current = computed(() => {
-  const index = steps.findIndex(step => step.key === props.phase)
+  const index = steps.value.findIndex((step) => step.key === props.phase)
   return index < 0 ? 0 : index
 })
 </script>

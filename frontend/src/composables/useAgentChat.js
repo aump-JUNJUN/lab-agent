@@ -229,7 +229,12 @@ export function useAgentChat() {
 
       case 'token':
         assistant.content += evt.content || ''
-        assistant.status = ''
+        // 正文开始流式出现：给生成中提示；出卡/完成后由 interrupt、done 覆盖
+        if (assistant.phase !== 'reviewing' && assistant.phase !== 'result') {
+          assistant.status = '正在生成回答…'
+        } else {
+          assistant.status = ''
+        }
         break
 
       case 'interrupt':
