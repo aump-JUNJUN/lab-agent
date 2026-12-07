@@ -53,11 +53,10 @@ def _item_rows(items: list[ReservationItemArg] | None) -> list[dict[str, int]]:
 
 
 def _create_projection(data: Any) -> str:
-    """创建成功只留下 L2.1 的三个字段：id、status、status_text。
+    """创建成功只投影 id、status、status_text。
 
-    后端信封里可能还有别的内容。工具不把 user_id 这类身份字段交出去。
-    三个字段缺一个，或者类型不对，就当成结果未知：请求可能已经写上了，
-    但这次响应没法确认是哪一张，调用方应先查我的预约。
+    后端信封可能含其它字段；不向外暴露 user_id 等身份信息。
+    三字段缺失或类型不对视为结果未知（请求可能已写入），调用方应先查「我的预约」。
     """
     if not isinstance(data, dict):
         raise ToolError(WRITE_RESULT_UNKNOWN)
@@ -213,7 +212,7 @@ async def reservation_check_out(
 
 
 def register_reservation_write_tools(mcp: FastMCP) -> None:
-    """MCP 启动就注册这四个写工具。Agent 在 L2.4 之前不把它们挂到子 Agent 上。"""
+    """MCP 启动即注册四个写工具；是否挂到子 Agent 由写开关与装配层决定。"""
     mcp.tool()(reservation_create)
     mcp.tool()(reservation_cancel)
     mcp.tool()(reservation_check_in)

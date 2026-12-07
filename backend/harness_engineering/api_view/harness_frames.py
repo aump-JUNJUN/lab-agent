@@ -46,7 +46,8 @@ def namespace_is_subgraph(namespace: Any) -> bool:
 
 
 def unpack_stream_item(item: Any) -> tuple[Any, str, Any]:
-    """把 astream 的一项收成 (namespace, mode, chunk)。
+    """
+    把 astream 的一项收成 (namespace, mode, chunk)。
 
     subgraphs=True 且多种 stream_mode 时通常是三元组 (ns, mode, data)。
     只有一种模式时可能是 (mode, chunk) 或 (namespace, chunk)；

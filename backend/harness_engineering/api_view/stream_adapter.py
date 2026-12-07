@@ -10,20 +10,10 @@
         ↓
   ai.py 再包成 SSE：data: {...}\\n\\n 推给前端
 
-本文件不造 Agent、不连 MCP；只做事件形状转换 + 致命错误终止。
+本文件不造 Agent、不连 MCP；只做事件形状转换与致命错误终止。
 
-
-第一层（构建）：造机器（定义 State、节点、工具、挂载 Checkpointer）。
-第二层（运行）：开机器（astream 产出原始 chunk）。
-翻译官（防腐层）：把机器的“方言”翻译成“普通话”（adapt_graph_stream）。
-第三层（接口）：把“普通话”包装成“快递包裹”（ai.py 包装成 SSE）。
-第四层（前端）：拆包裹，展示给用户。
-
-进程
-├── saver（1）← 所有 Agent 编译时塞同一个
-└── AgentLoader（1）
-      └── Agent A / B / C …（按 user+day+token 缓存）
-            └── 跑的时候用 config.thread_id 指向不同存档
+进程内：单一 saver + AgentLoader；Agent 按 user+day+token 缓存，
+运行时用 config.thread_id 指向不同存档。
 """
 
 from __future__ import annotations
@@ -350,14 +340,14 @@ def _is_tool_message(message: Any) -> bool:
     return getattr(message, "type", None) == "tool" or message.__class__.__name__ == "ToolMessage"
 
 
-# _is_ai_message 为真时，这条是模型消息。正文从这里取，模型要调用的工具也从这里取，所以会吐出 开始：委派分析、开始：查询实验室。
+# AI 消息：正文与 tool_calls 都从这里取（会驱动 tool_start 等事件）。
 def _is_ai_message(message: Any) -> bool:
     return isinstance(message, AIMessage) or getattr(message, "type", None) == "ai"
 
 
 @dataclass(frozen=True)
 class _Baseline:
-    """本轮开始前 checkpoint 里已经有的状态。空基线等价于 L1。"""
+    """本轮开始前 checkpoint 中已有状态；空基线表示无历史存档。"""
 
     exists: bool = False
     message_count: int = 0
@@ -458,8 +448,10 @@ async def adapt_graph_stream(
     tool_buf = _ToolCallArgBuffer()  # 分片参数拼完整后再发 tool_args
 
     try:
-        async with aclosing(stream) as events:
+        async with aclosing(stream) as events:  #正常跑完 → 退出 async with 时自动 await stream.aclose()；中途 break / return / 抛错 / 客户端断开取消 → 同样会关
             async for raw in events:
+                
+                #把机器吐的杂乱一包，拆成「谁发的 / 什么类型 / 内容是什么」。
                 namespace, mode, chunk = unpack_stream_item(raw)
 
                 # values：整份 state。先看有没有 __interrupt__；没有再走 phase/todo/正文。
@@ -471,9 +463,9 @@ async def adapt_graph_stream(
                             normalize_interrupts,
                         )
 
-                        # —— L2.5：图在写入前停住时，values 里会带 __interrupt__ ——
-                        # 目标事件顺序：已有正文 → 确认摘要 token → interrupt →（循环外）done
-                        # 父图/子图可能各推一帧，用 Interrupt.id 去重，本轮只认第一次。
+                        # 写前暂停时 values 带 __interrupt__。
+                        # 目标顺序：已有正文 → 确认摘要 token → interrupt →（循环外）done。
+                        # 父/子图可能各推一帧，用 Interrupt.id 去重，本轮只认第一次。
                         fresh = fresh_interrupts(
                             interrupt_items_from_chunk(chunk), seen_interrupt_ids
                         )
@@ -520,6 +512,7 @@ async def adapt_graph_stream(
                                 yield normalized.to_frame()
                             # 本条 values 已按中断处理完，不再当普通 phase/todo 往下走。
                             continue
+
                     # 无中断：子图 values 丢掉；主图推 phase/todo，并记下最终正文备补发。
                     if namespace_is_subgraph(namespace):
                         continue
@@ -530,6 +523,7 @@ async def adapt_graph_stream(
                     for frame in frames_from_values(chunk, cursor):
                         yield frame
                     continue
+
 
                 if mode != "messages":
                     continue
@@ -657,6 +651,7 @@ async def adapt_graph_stream(
                         raise _StopStream(error_code, src)
                     if error_code in _FATAL_UPSTREAM:
                         raise _StopStream(error_code, src)
+
 
         # 正常走完：buffered 一次性吐正文；stream 若一帧都没推到，用 values 里记下的最终正文补一条。
         if token_mode == "buffered":
@@ -862,7 +857,7 @@ async def stream_agent_reply(
         astream_kwargs["config"] = run_config
 
 
-    graph_stream = agent.astream(inputs, **astream_kwargs)  #这仅仅是一种输出方式内容
+    graph_stream = agent.astream(inputs, **astream_kwargs)
     async for item in adapt_graph_stream(
         graph_stream,
         thread_id=thread_id,

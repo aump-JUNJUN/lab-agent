@@ -1,10 +1,10 @@
-"""MCP 工具共用的整形和错误。
+"""MCP 工具共用的整形与错误处理。
 
-前半段给只读工具：页码夹紧、空串清掉、长文本截断、参数不合法时抛 INVALID_ARGUMENT。
-后半段给 L2.2 的写工具：创建参数收成和后端一致的字典、算出 Idempotency-Key、
-取消/签到/签退在后端不返回正文时补上后置状态，以及把「结果未知」换成这条操作自己的文案。
+只读：页码夹紧、空串清理、长文本截断、非法参数抛 INVALID_ARGUMENT。
+写工具：创建参数收成与后端一致的字典、计算 Idempotency-Key、
+取消/签到/签退在无正文时补后置状态，并将「结果未知」换成该操作文案。
 
-这里不访问数据库，也不发 HTTP。账本的插入、回放、失败重试都在后端 idempotency_service。
+不访问数据库、不发 HTTP；幂等账本在后端 idempotency_service。
 """
 
 from __future__ import annotations

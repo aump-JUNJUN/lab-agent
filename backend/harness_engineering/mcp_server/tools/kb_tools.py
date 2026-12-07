@@ -10,8 +10,8 @@ from fastmcp.exceptions import ToolError
 from ..http_base import FORWARDED_REASON_CODES, api_post, get_auth_header
 from ._common import invalid_argument
 
-# 这些上游失败如果原样抛出，UPSTREAM_UNAVAILABLE 会让整轮 SSE 终止。
-# 知识库挂了只说明暂不可用，鉴权失败仍按原错误码交给 L0。
+# 这些上游失败若原样抛出，UPSTREAM_UNAVAILABLE 会终止整轮 SSE。
+# 知识库不可用应降级为暂不可用；鉴权失败仍按原错误码上抛。
 _KB_DOWNGRADE = {
     "UPSTREAM_UNAVAILABLE",
     "BAD_RESPONSE",

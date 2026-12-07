@@ -10,7 +10,7 @@ const AGENT_ERROR_TEXT = {
   AGENT_TOOLS_UNAVAILABLE: '查询工具暂时不可用，请稍后重试',
   AGENT_NOT_READY: '智能助手还没准备好，请稍后再试',
   LLM_UNCONFIGURED: '智能助手还没准备好，请稍后再试',
-  // L3.2/L3.3：确认卡与恢复链路错误
+  // 确认卡与恢复链路
   PENDING_INTERRUPT: '还有一次确认没有处理，请先处理上方确认卡',
   NO_PENDING_INTERRUPT: '这次确认已处理或已失效',
   INTERRUPT_EXPIRED: '确认已过期，请重新发起',
@@ -18,10 +18,10 @@ const AGENT_ERROR_TEXT = {
   THREAD_BUSY: '正在处理，请稍候再试',
   INVALID_THREAD_ID: '会话已失效，已开始新会话',
   CHECKPOINTER_UNAVAILABLE: '会话状态暂不可用，请稍后重试',
-  // L3.4：/state 与页面降级态
+  // /state 与页面降级
   WRITE_CHANNEL_NOT_READY: '写操作暂未开放，只能查询',
   STATE_UNAVAILABLE: '会话状态暂不可用，请稍后重试',
-  // L3.5：写通道全开时旧前端门禁
+  // 写通道全开时拒绝旧前端
   CLIENT_UPGRADE_REQUIRED: '页面版本过旧，请刷新后重试',
 }
 

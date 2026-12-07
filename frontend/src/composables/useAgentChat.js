@@ -1,5 +1,5 @@
 /**
- * L3.5 发送 + 批准/拒绝 + 刷新恢复 + 新会话/退出保护 + 旧前端门禁文案。
+ * Agent 聊天编排：发送、批准/拒绝、刷新恢复、新会话与退出保护。
  */
 
 import { onMounted, onScopeDispose, reactive, ref, watch } from 'vue'

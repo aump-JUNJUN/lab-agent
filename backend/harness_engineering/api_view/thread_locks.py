@@ -42,7 +42,9 @@ async def thread_turn(key: str, *, timeout: float = 5.0):
             acquired = True
         except TimeoutError as exc:
             raise ThreadBusy(key) from exc
+        
         yield
+        
     finally:
         if acquired:
             entry.lock.release()

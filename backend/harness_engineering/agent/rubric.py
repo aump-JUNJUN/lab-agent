@@ -164,5 +164,5 @@ def load_rubric(*, write_enabled: bool = False) -> str | None:
 
 
 def load_readonly_rubric() -> str | None:
-    """兼容包装：L3.6 之前只有只读 rubric。"""
+    """兼容包装：仅加载只读 rubric。"""
     return load_rubric(write_enabled=False)

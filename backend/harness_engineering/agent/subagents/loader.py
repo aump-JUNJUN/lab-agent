@@ -1,8 +1,8 @@
 """YAML 子 Agent 加载：精确工具名匹配 + 输出/委派契约。
 
-相对 ERP「非法配置跳过 / 工具名子串匹配」，缺字段、重名、缺工具一律失败。
-interrupt_on 只允许写开关打开时的 reservation-clerk；其他子 Agent 配了就失败。
-写开关关闭时跳过 clerk YAML，L1 不因为这份文件存在而不可用。
+相对宽松配置策略（非法跳过 / 工具名子串匹配），缺字段、重名、缺工具一律失败。
+interrupt_on 仅允许写开关打开时的 reservation-clerk；其他子 Agent 配了即失败。
+写开关关闭时跳过 clerk YAML，避免只读模式因该文件损坏而不可用。
 """
 
 from __future__ import annotations
@@ -67,24 +67,22 @@ def _validate_subagent_config(config: dict[str, Any], *, write_enabled: bool) ->
 
 
 def _get_output_format(config: dict[str, Any]) -> dict[str, Any] | None:
-    """读取 output_format（顶层，或嵌在 context_protocol 里）。"""
-    output_format = config.get("output_format")  # 子agent向主agent返回的内容格式
+    """读取 output_format（顶层优先，否则取 context_protocol 内嵌）。"""
+    output_format = config.get("output_format")
     if isinstance(output_format, dict):
         return output_format
-    protocol = config.get("context_protocol") # 主agent向子agent调度时要求的相关内容，需要传递给子agent
+    protocol = config.get("context_protocol")
     if isinstance(protocol, dict):
-        nested = protocol.get("output_format")  # 防止写的地方不同，我们取最外层的output_format（只关心这个）
+        nested = protocol.get("output_format")
         if isinstance(nested, dict):
             return nested
     return None
 
 
 def build_output_contract_prompt(config: dict[str, Any]) -> str:
-    """把 YAML 的 sections 转成追加到子 Agent system_prompt 的「输出契约」段落。
+    """将 YAML sections 转为追加到子 Agent system_prompt 的输出契约段落。
 
-    L0 只做提示词约束，不做 RubricMiddleware 强制校验。
-
-    告诉子模型输出要是什么格式的相关内容情况
+    仅作提示词约束，不经由 RubricMiddleware 强制校验。
     """
     output_format = _get_output_format(config)
     if not output_format:
@@ -105,9 +103,9 @@ def build_output_contract_prompt(config: dict[str, Any]) -> str:
 
 
 def load_subagent_configs(write_enabled: bool = False) -> list[dict[str, Any]]:
-    """
-    扫描 configs/*.yaml；只读配置非法或重名则整体失败。
-    不传 write_enabled 时按 L1：跳过 reservation-clerk，不因为它的 YAML 坏掉而不可用。
+    """扫描 configs/*.yaml；配置非法或重名则整体失败。
+
+    write_enabled=False 时跳过 reservation-clerk，避免只读模式因该 YAML 损坏而不可用。
     """
     configs: list[dict[str, Any]] = []
     seen_names: set[str] = set()
@@ -159,9 +157,10 @@ def _validate_interrupt_on(
     tool_names: set[str],
     write_enabled: bool,
 ) -> dict[str, dict]:
-    """
-    写工具调用前暂停的规则。clerk 必须正好盖住 4 个写工具，且只有 approve/reject。
-    _validate_interrupt_on 只在启动装配时校验 interrupt_on 配得合不合法。合法才放进 clerk 的子 Agent 字典；不合法就 AGENT_NOT_READY，这轮 Agent 不会造出来。学生对话进行到一半时，它不会再跑。
+    """校验写工具调用前暂停规则。
+
+    clerk 须覆盖全部写工具，且仅允许 approve/reject。
+    仅在装配时校验；非法则 AGENT_NOT_READY，不会在对话中途再跑。
     """
     raw = config.get("interrupt_on")
     name = config["name"]
@@ -231,13 +230,11 @@ def resolve_subagents(
     *,
     write_enabled: bool = False,
 ) -> list[dict[str, Any]]:
-    """把 YAML 里的工具名精确映射成 MCP BaseTool，生成 create_deep_agent 用的 subagents。
+    """将 YAML 工具名精确映射为 MCP BaseTool，生成 create_deep_agent 用的 subagents。
 
-    - 必须名字完全相等（不用 ERP 的子串匹配，避免误绑 lab_list_admin 等）；
-    - YAML 写了但 MCP 没拉到 → AgentUnavailable；
-    - 子 Agent 挂模型/工具调用上限，防止失败时狂重试。
-
-    输入的参数：configs是所有子agent的配置列表，mcp_tools是所有MCP工具列表，config中有子agent包含工具的白名单
+    - 工具名必须完全相等（不用子串匹配，避免误绑）
+    - YAML 声明但 MCP 未拉到 → AgentUnavailable
+    - 子 Agent 挂模型/工具调用上限，防止失败时狂重试
     """
     by_name = {tool.name: tool for tool in mcp_tools}
     subagents: list[dict[str, Any]] = []
@@ -254,12 +251,11 @@ def resolve_subagents(
         interrupt_on = _validate_interrupt_on(config, tool_names, write_enabled)
         is_clerk = config["name"] == "reservation-clerk"
 
-        # 生成子agent的配置，用于create_deep_agent
         spec: dict[str, Any] = {
             "name": config["name"],
             "description": config["description"],
             "system_prompt": system_prompt,
-            "tools": tools,
+            "tools": tools,  # 已是 BaseTool 列表（由 mcp_tools 按名映射）
             "middleware": [
                 ModelCallLimitMiddleware(
                     run_limit=CLERK_MAX_MODEL_CALLS if is_clerk else SUBAGENT_MAX_MODEL_CALLS,
@@ -279,10 +275,7 @@ def resolve_subagents(
 
 
 def get_delegation_context_prompt(configs: list[dict[str, Any]]) -> str:
-    """
-    根据 context_protocol 生成主 Agent 提示词片段：委派时要传哪些字段。
-    子agent对主agent调度时要求的相关内容，需要传递给主agent，所以需要生成一个提示词片段。
-    """
+    """根据 context_protocol 生成主 Agent 提示词片段：委派时须传递的字段。"""
     sections: list[str] = []
     for config in configs:
         protocol = config.get("context_protocol")

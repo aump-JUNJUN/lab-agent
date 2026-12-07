@@ -24,7 +24,7 @@ PRIVATE_READ_TOOLS = frozenset(
     }
 )
 ALLOWED_READ_TOOLS = PUBLIC_READ_TOOLS | PRIVATE_READ_TOOLS
-# L1.4 不再延后工具。留空集合，避免旧导入报错。
+# 已不再延后只读工具；留空集合兼容旧导入。
 DEFERRED_READ_TOOLS = frozenset()
 
 WRITE_TOOLS = frozenset(

@@ -65,7 +65,7 @@ import { RESUME_MESSAGE_MAX } from '@/utils/chatState'
 const props = defineProps({
   card: { type: Object, required: true },
   busy: { type: Boolean, default: false },
-  // L3.2 固定 false；L3.3 打开后才真正 emit
+  // false 时只展示卡，不 emit 批准/拒绝
   actionsEnabled: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
   hint: { type: String, default: '' },

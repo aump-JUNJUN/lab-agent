@@ -51,7 +51,7 @@ class LabContext(BaseModel):
 class Phase(str, Enum):
     planning = "planning"
     executing = "executing"
-    reviewing = "reviewing"  # L0 不用，L2 再启用
+    reviewing = "reviewing"  # HITL 待确认阶段使用
     result = "result"
 
 

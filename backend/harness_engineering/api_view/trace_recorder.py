@@ -7,7 +7,7 @@
   finish                 → 定 outcome，只认第一次
   flush → writer.write   → 追加当天 JSONL 恰好一行
 
-L0.6 本地黑匣子：一次成功进入 Agent 的请求，追加恰好一行。
+本地黑匣子：每次成功进入 Agent 的请求追加恰好一行 JSONL。
 不接 LangSmith / MySQL；写失败只告警，不打断主链路。
 """
 

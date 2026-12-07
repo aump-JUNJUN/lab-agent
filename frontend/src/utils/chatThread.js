@@ -1,15 +1,15 @@
 /**
- * L3.0 会话缓存：只读写 sessionStorage，不判断 ChatPhase、不调 API、不 toast。
+ * 会话缓存：只读写 sessionStorage，不判断 ChatPhase、不调 API、不 toast。
  *
  * 刷新后两件事要分开：
- * - 聊天记录（messages）→ 本文件从本地读回来
- * - 确认卡还在不在 → 用这里存的 thread_id 去调 GET /state（L3.4），不是本文件的职责
+ * - 聊天记录（messages）→ 本文件从本地读回
+ * - 确认卡是否仍在 → 用此处 thread_id 调 GET /state（非本文件职责）
  *
  * key 按 role:id 隔离，换账号不会读到上一份。
  * messages key 与旧 AIChat.vue 一致（ai-chat-messages:v1:...），旧缓存可直接读；
- * thread key 是新加的（ai-chat-thread:v1:...），没有旧数据可迁。
+ * thread key 为 ai-chat-thread:v1:...。
  *
- * thread_id 只来自服务端 done 帧，前端不自己生成 UUID。
+ * thread_id 只来自服务端 done 帧，前端不自行生成 UUID。
  */
 
 const MESSAGES_PREFIX = 'ai-chat-messages:v1'
@@ -135,7 +135,7 @@ export function saveThreadId(user, threadId) {
 
 /**
  * 清掉当前用户的 messages + thread。
- * 用于：新会话、退出登录、/state 返回 INVALID_THREAD_ID（L3.4/L3.5）。
+ * 用于：新会话、退出登录、/state 返回 INVALID_THREAD_ID。
  * 不清 token、不清别的用户 key、不删服务端 checkpoint。
  */
 export function clearChatSession(user) {

@@ -16,10 +16,10 @@
            → 未命中时走下面的 _build
            → create_main_agent(..., checkpointer=get_checkpointer())
 
-get_checkpointer() 在开关关闭时返回 None，行为和 L1 一样，不落盘。
-开关开了但还没初始化，或初始化失败，它抛 CheckpointUnavailable。
-这个异常是 AgentUnavailable 的子类，ai.py 现有的捕获会把它收成
-CHECKPOINTER_UNAVAILABLE，不会静默降级成「没有存档继续聊」。
+get_checkpointer() 在开关关闭时返回 None，不落盘。
+开关已开但未初始化或初始化失败时抛 CheckpointUnavailable
+（AgentUnavailable 子类）；ai.py 收成 CHECKPOINTER_UNAVAILABLE，
+不会静默降级为「无存档继续聊」。
 """
 
 from __future__ import annotations
@@ -38,21 +38,21 @@ def get_agent_loader() -> AgentLoader:
     """
     global _agent_loader
 
-    if _agent_loader is None:
-        # 两个导入都推迟到真正要造 Agent 的时候。
-        # checkpointer 模块本身不连 SQLite；连库发生在 lifespan 里的 init。
+    if _agent_loader is None:  # 创建的是 Agent 池（loader），不是单个 Agent
+        # 推迟导入：真正要造 Agent 时再拉 deepagents / checkpointer。
+        # checkpointer 模块本身不连库；连库发生在 lifespan 的 init。
         from harness_engineering.agent.main_agent import create_main_agent
         from harness_engineering.api_view.checkpointer import get_checkpointer
 
         async def _build(ctx, token):
-            """AgentLoader 的 builder 只收 (ctx, token)。checkpointer 在闭包里补上。
+            """AgentLoader builder：只收 (ctx, token)，checkpointer 由闭包注入。
 
-            每次缓存未命中都会再取一次 saver，取到的仍是进程里那同一个对象。
-            不要把 thread_id 放进缓存 key，否则每个会话都要重建 Agent 和 MCP 连接。
+            缓存未命中时再取 saver（仍是进程内同一对象）。
+            勿把 thread_id 放进缓存 key，否则每会话都重建 Agent 与 MCP。
             """
             return await create_main_agent(
                 ctx,
-                token,  # token 是用户登录的凭证，用于验证用户身份，在用户登录时生成，并返回给用户
+                token,
                 checkpointer=get_checkpointer(),
             )
 

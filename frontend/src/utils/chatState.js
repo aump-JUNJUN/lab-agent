@@ -1,10 +1,9 @@
 /**
- * L3.0 纯状态机：前端页面状态，不发请求、不碰 Vue、不碰 storage。
+ * 纯状态机：前端页面状态，不发请求、不碰 Vue、不碰 storage。
  *
- * 后端没有 idle / awaiting / resuming 这些名词。后端给的是事实：
- *   SSE interrupt / done.interrupted、/state 的 interrupted|expired、
- *   reason_code（AGENT_DISABLED、WRITE_CHANNEL_NOT_READY…）
- * 本文件把这些事实收成 ChatPhase + card，供 L3.1–L3.5 接副作用时直接消费。
+ * 后端给出的是事实（SSE interrupt / done.interrupted、/state 的
+ * interrupted|expired、reason_code），本文件收成 ChatPhase + card，
+ * 供 composable / 视图接副作用时消费。
  *
  * 约定：
  * - reduce(state, event) 只返回新对象，不改入参、不 toast、不调 API
@@ -91,7 +90,7 @@ export function cardFromState(data) {
  * HTTP 仍是 200 时也可能 code=409/422/503，看 data.reason_code。
  *
  * 成功：先判 interrupted，再判 expired（两者不会同时为 true）。
- * INVALID_THREAD_ID 额外带 clearThread=true，由 L3.4 syncState 删掉本地 thread 后丢掉该字段。
+ * INVALID_THREAD_ID 额外带 clearThread=true，由 syncState 删掉本地 thread 后丢掉该字段。
  */
 export function stateFromResponse(payload) {
   if (!payload || typeof payload.code !== 'number') {
@@ -151,7 +150,7 @@ export function stateFromResponse(payload) {
 }
 
 /**
- * 离散动作 → 下一状态。调用方（L3.2+）只喂事件，不再自己 if phase。
+ * 离散动作 → 下一状态。调用方只喂事件，不再自行 if phase。
  *
  * 动作：
  *   send / interrupt / done / resume_start / resume_failed /
@@ -181,7 +180,7 @@ export function reduce(state, event) {
           ...state,
           phase: ChatPhase.AWAITING,
           // 正常：卡已由 interrupt 建好，这里只清 busy
-          // 异常：丢了 interrupt 帧 → card=null 的 awaiting，L3.4 用 /state 补
+          // 异常：丢了 interrupt 帧 → card=null 的 awaiting，由 /state 补
           card: state.card ? { ...state.card, busy: false } : null,
           errorCode: null,
         }

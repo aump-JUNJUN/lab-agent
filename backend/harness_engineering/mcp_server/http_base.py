@@ -48,7 +48,7 @@ import time
 from typing import Any
 
 import httpx
-from fastmcp import Context  # 更多的是一种依赖注入的相关内容
+from fastmcp import Context  # 工具侧依赖注入（鉴权头等）
 from fastmcp.exceptions import ToolError
 
 from .server_config import HTTP_MAX_CONNECTIONS, HTTP_TIMEOUT, LAB_API_BASE_URL

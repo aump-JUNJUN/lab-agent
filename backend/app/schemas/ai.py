@@ -30,7 +30,7 @@ class ResumeDecision(BaseModel):
     - edit：模型层允许出现，但接口/适配器会回 DECISION_NOT_ALLOWED
       （改参应走「拒绝 + 重新说需求 + 第二次中断」）
     """
-
+    
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["approve", "reject", "edit"]
@@ -49,6 +49,7 @@ class ResumeDecision(BaseModel):
         if self.type == "approve" and self.message:
             raise ValueError("approve 不能带 message")
         return self
+
 
 
 class ChatRequest(BaseModel):

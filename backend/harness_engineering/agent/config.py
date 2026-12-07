@@ -32,7 +32,7 @@ CLERK_MAX_MODEL_CALLS = int(os.getenv("LAB_AGENT_CLERK_MAX_MODEL_CALLS", "12"))
 CLERK_MAX_TOOL_CALLS = int(os.getenv("LAB_AGENT_CLERK_MAX_TOOL_CALLS", "10"))
 
 # 从模型可见工具里拿掉文件/shell。
-# task / write_todos 必须留着：委派靠 task，L0.8 待办面板靠 write_todos。
+# task / write_todos 必须保留：委派靠 task，待办面板靠 write_todos。
 L0_EXCLUDED_TOOLS = frozenset(
     {
         "ls",
@@ -50,20 +50,20 @@ _profile_registered = False
 
 
 def configure_deepagents() -> None:
-    """注册 L0 用的 deepagents HarnessProfile（幂等）。
+    """注册 deepagents HarnessProfile（幂等）。
 
-    - 关闭默认 general-purpose 子 Agent，避免实验室问题被委派到无业务工具的通用子 Agent；
-    - excluded_tools 隐藏文件与 shell 工具；
-    - key 用 "openai"：当前 ChatOpenAI（含 DeepSeek）解析到的是 openai provider。
+    - 关闭默认 general-purpose 子 Agent，避免委派到无业务工具的通用子 Agent
+    - excluded_tools 隐藏文件与 shell
+    - key 用 "openai"：当前 ChatOpenAI（含 DeepSeek）解析为 openai provider
     """
     global _profile_registered
     if _profile_registered:
         return
-    register_harness_profile(  # 给openai模型注册一个专用的配置，key : value
+    register_harness_profile(
         "openai",
         HarnessProfile(
-            general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),  #关闭通用的子agent
-            excluded_tools=L0_EXCLUDED_TOOLS, # 拿掉文件/shell工具
+            general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
+            excluded_tools=L0_EXCLUDED_TOOLS,
         ),
     )
     _profile_registered = True

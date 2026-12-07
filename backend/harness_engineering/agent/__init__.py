@@ -1,1 +1,1 @@
-"""L0 Agent 装配：主 Agent + lab-analyst。"""
+"""Agent 装配入口：主 Agent 与子 Agent 配置。"""

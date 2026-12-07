@@ -97,7 +97,7 @@ export async function streamSSE(url, body, onEvent, signal) {
 
 /**
  * 普通聊天流。兼容旧调用 chatStreamApi({ messages }, onEvent)。
- * 始终带 client:"l3"；L3.5 起后端用它区分新旧前端，本层不做门禁。
+ * 始终带 client:"l3"，供后端区分新旧前端；本层不做门禁。
  */
 export function chatStreamApi({ messages, threadId } = {}, onEvent, signal) {
   const body = { messages }
@@ -149,7 +149,7 @@ export async function getThreadStateApi(threadId) {
 }
 
 /**
- * 与 axios 拦截器一致的 401 收尾。由 L3.2/L3.4 在 abort/清 loading 之后调用。
+ * 与 axios 拦截器一致的 401 收尾；由调用方在 abort / 清 loading 之后调用。
  */
 export function handleUnauthorized() {
   // 先取用户再 logout，否则拼不出 role:id 缓存 key

@@ -17,9 +17,9 @@ checkpoint_ns 区分位置，不再给子 Agent 单独建 saver。
   客户端传来的 thread_id 不能直接当 LangGraph 的 thread_id，
   否则两个用户拿同一个公开 id 会写进同一条存档。
 
-开关关掉时本模块不连库，get_checkpointer() 返回 None，对话行为同 L1。
-开关开了但初始化失败，只把原因记在 _init_error 里，不让整个业务 API 起不来；
-真正要造 Agent 时再抛 CheckpointUnavailable。
+开关关闭时本模块不连库，get_checkpointer() 返回 None。
+开关已开但初始化失败时只记入 _init_error，不阻断业务 API 启动；
+真正装配 Agent 时再抛 CheckpointUnavailable。
 """
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ async def init_checkpointer() -> None:
         logger.error("checkpointer disabled while writes enabled")
         return
 
-    # 写关、存档也关：这是 L1。不建库，后面 get 返回 None。
+    # 存档关闭：不建库，后续 get 返回 None。
     if not settings.checkpointer_enabled:
         _saver = None
         _conn = None
@@ -104,7 +104,7 @@ async def init_checkpointer() -> None:
         logger.info("checkpointer disabled")
         return
 
-    # L2.3 只支持本机 SQLite。换 Postgres 要换实现，不能假装 sqlite 能连上。
+    # 当前仅支持本机 SQLite；换 Postgres 需另实现，不能假装 sqlite 可连。
     if settings.LAB_AGENT_CHECKPOINTER_BACKEND.lower() != "sqlite":
         _init_error = (
             f"不支持的 checkpointer backend: {settings.LAB_AGENT_CHECKPOINTER_BACKEND}"
@@ -224,11 +224,11 @@ async def delete_thread(key: str) -> None:
 
 
 async def delete_user_thread(user_id: int, thread_id: str) -> None:
-    """给本进程以外的调用方用的删除入口。
+    """进程外调用方的删除入口。
 
-    user_id 必须来自 JWT，不能来自请求体。这里再派生内部 key，
-    避免调用方拿着别人的公开 thread_id 去删别人的存档。
-    L2.3 不把这个函数接到 HTTP。会话列表和删用户时清档留给后面的层。
+    user_id 必须来自 JWT，不能来自请求体；此处再派生内部 key，
+    避免用他人公开 thread_id 删掉别人的存档。
+    当前未挂到 HTTP；会话列表 / 删用户时的清档由上层调用。
     """
     await delete_thread(checkpoint_key_for(user_id, thread_id))
 

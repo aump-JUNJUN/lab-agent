@@ -58,16 +58,21 @@ class AgentLoader:
         self._max = max_entries
         # 可注入假时钟，单测里拨时间测过期
         self._clock = clock
-        # OrderedDict：队尾=最近用过；队头=最久未用（LRU 淘汰用）
+
+        # Agent缓存池：OrderedDict：队尾=最近用过；队头=最久未用（LRU 淘汰用），与下面是同一套key 
         self._cache: OrderedDict[str, _Entry] = OrderedDict()
         # 每个 key 一把锁：同用户别并发重复 create_main_agent
         self._locks: dict[str, asyncio.Lock] = {}
+
         # 总锁：只保护「改 _locks / 写缓存+淘汰」这类共享结构，范围要短
         self._guard = asyncio.Lock()  # 全局唯一的锁
 
     @staticmethod
     def cache_key(user_id: int, token: str, today: str) -> str:
-        """user_id + 日期 + token 指纹；不存原文 token，只留短哈希。
+        """
+        _cache 里每一份 Agent 对应的那把钥匙：一个agent对应着一把锁lock
+        
+        user_id + 日期 + token 指纹；不存原文 token，只留短哈希。
 
         日期放进 key，跨天后提示词里的「今天」才会跟着重建。
         token 指纹仍是最后一段，_Entry 用 rsplit 取它。
@@ -91,6 +96,7 @@ class AgentLoader:
                     self._cache.move_to_end(key)
                     logger.debug("agent cache hit key=%s", key)
                     return entry.agent
+
                 # 过期当没有
                 self._cache.pop(key, None)
                 logger.debug("agent cache expired key=%s", key)
@@ -103,12 +109,14 @@ class AgentLoader:
                     agent, key.rsplit(":", 1)[-1], self._clock()
                 )
                 self._cache.move_to_end(key)
+
                 # 超上限：从队头踢最久未用的，并清掉对应 per-key 锁
                 while len(self._cache) > self._max:
                     old_key, _ = self._cache.popitem(last=False)
                     self._locks.pop(old_key, None)
                     logger.debug("agent cache evict key=%s", old_key)
             logger.debug("agent cache store key=%s", key)
+
             return agent
 
     def invalidate(self, ctx: LabContext, token: str) -> None:

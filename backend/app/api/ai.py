@@ -1,6 +1,6 @@
-"""AI 对话入口：SSE 聊天流 + 恢复与状态查询。
+"""AI 对话入口：SSE 聊天流、恢复与状态查询。
 
-本文件在整条链上的位置（第三层）：
+链路位置：
 
   前端
     ↓
@@ -10,11 +10,12 @@
     ↓
   Agent.astream / Command(resume=...)
 
-接口职责（L5.0 收口后无双入口）：
+接口职责：
 - stream：普通聊天，推 SSE；body 不得带 resume
 - resume：路径上带 thread_id，请求体只有 approve/reject
 - state：只读查询，不造 Agent，返回 JSON
-写通道 HTTP 开关默认仍关；前端真正点批准留给写路径门禁。
+
+写通道 HTTP 开关默认关闭；批准/拒绝由写路径门禁控制。
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ async def _flush_trace_safely(trace, request_id: str) -> None:
 
 
 def _sse_line(payload: dict) -> str:
-    """拼一条 SSE 帧，以空行结束。给前端发送数据。"""
+    """拼一条以空行结束的 SSE 帧。"""
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
@@ -86,12 +87,7 @@ def _error_response(
 
 
 def _placeholder_response() -> StreamingResponse:
-    """
-    特性开关关闭时的占位实现（与重建前行为一致）。
-
-    StreamingResponse 先回 HTTP 头（200、text/event-stream），告诉前端开始推流。
-    event_gen 再一帧一帧往管道里写 body（每条 data: {...}\\n\\n）。
-    """
+    """Agent 总开关关闭时返回单帧 AGENT_DISABLED。"""
 
     async def event_gen():
         yield _sse_line(
@@ -144,17 +140,13 @@ async def _turn_response(
     thread_id: str,
     resume: ResumeDecision | None,
 ):
-    """
-    一条 thread 上的一轮：普通消息或恢复。两边推出来的 SSE 形状相同。
+    """一条 thread 上的一轮（普通消息或恢复），SSE 形状相同。
 
-    顺序大致是：
-    1. 公开 thread_id → 内部 checkpoint_key（用户 id:thread_id）
-    2. 若有存档，先看有没有还没决定的暂停
-       - 普通消息碰上暂停 → PENDING_INTERRUPT / INTERRUPT_EXPIRED
-       - 恢复却没有暂停 → NO_PENDING_INTERRUPT / INTERRUPT_EXPIRED
-    3. 同一 key 加锁，整轮流式跑完再放；拿不到锁 → THREAD_BUSY
-    4. 真正翻译图事件交给 stream_agent_reply
-
+    1. 公开 thread_id → 内部 checkpoint_key（user_id:thread_id）
+    2. 有存档时先检查未决暂停（PENDING_INTERRUPT / INTERRUPT_EXPIRED /
+       NO_PENDING_INTERRUPT）
+    3. 同 key 加锁串行；拿不到锁 → THREAD_BUSY
+    4. 图事件翻译交给 stream_agent_reply
     """
     from datetime import datetime, timezone
 
@@ -170,6 +162,7 @@ async def _turn_response(
     from harness_engineering.api_view.trace_recorder import TurnTrace, get_trace_writer
 
     loader = get_agent_loader()
+    
     # 每个请求取一次服务器日期。提示词、缓存 key、过期判断、trace 共用，避免跨午夜各取各的。
     ctx = LabContext(
         user_id=current_user.id,
@@ -179,7 +172,8 @@ async def _turn_response(
         today=today_str(),
     )
     request_id = uuid4().hex
-    # 内部 key 只进图的 config 和锁。trace / done / 返回给前端的仍是公开 thread_id。
+
+    # 内部 key 只进图 config 与锁；对外 SSE / trace 仍用公开 thread_id。
     checkpoint_key = None
     if settings.checkpointer_enabled:
         from harness_engineering.api_view.checkpointer import checkpoint_key_for
@@ -213,19 +207,10 @@ async def _turn_response(
         try:
             yield _sse_line({"type": "status", "message": "正在准备…"})
             try:
-                """
-                之前某次 /chat/stream 跑图 → 写工具前停住 → checkpoint 里留下 __interrupt__
-                这一次请求进来 → 你标的这段先读那份 checkpoint
-                根据「之前停没停着」决定这次能不能继续聊 / 能不能恢复；之后再走常规流程
-                pending 表示：这条会话上，当前有没有一次「已经停住、还等用户决定」的中断。
-
-                想聊天，但还有未处理/已过期的暂停（断了） → 停
-                想恢复，但没有暂停或已过期 → 停
-                否则 → 接着往下运行
-                """
+                # 先读 pending interrupt：有未决/过期暂停时拦截普通消息或非法 resume。
                 pending = None
                 if checkpoint_key:
-                    # 直接读 saver 的 pending writes，不为此造 Agent。
+                    # 直接读 saver pending writes，不为此装配 Agent。
                     pending = await load_pending_interrupt(checkpoint_key)
                     now = datetime.now(timezone.utc)
                     expired = pending is not None and interrupt_expired(
@@ -235,15 +220,14 @@ async def _turn_response(
                         ttl_seconds=settings.LAB_AGENT_INTERRUPT_TTL_SECONDS,
                     )
 
-                    # 停着还没决定时，不能再塞普通消息；过期了也不能当成还能聊。
-                    # resume 就是前端送来的恢复决定：approve / reject（以及可选的拒绝附言）。
+                    # 未决暂停时禁止再塞普通消息；过期亦不可当可聊状态。
                     if resume is None and pending is not None:
                         code = "INTERRUPT_EXPIRED" if expired else "PENDING_INTERRUPT"
                         trace.finish("error", code, code)
                         yield _sse_line({"type": "error", "error_code": code})
                         return
 
-                    # 恢复时必须真有一次有效暂停。别人的 thread_id 对不上 key，看起来也像「没有」。
+                    # resume 必须对应一次有效暂停（key 对不上也会表现为「没有」）。
                     if resume is not None and (pending is None or expired):
                         code = "INTERRUPT_EXPIRED" if expired else "NO_PENDING_INTERRUPT"
                         trace.finish("error", code, code)
@@ -255,9 +239,9 @@ async def _turn_response(
                     yield _sse_line({"type": "status", "message": "正在思考…"})
                     from harness_engineering.agent.rubric import load_rubric
 
-                    # 每请求读一次。配置坏了返回 None，问答照常，不把 rubric 文本写进 SSE。
-                    # 跟随「图里有没有写工具」，不是 WRITE_HTTP 发布门禁。
-                    # 有 rubric 也 stream：边生成边推；偶发修订可能把初稿+终稿拼在一起。
+                    # 每请求读一次；配置坏了返回 None，问答照常，rubric 文本不进 SSE。
+                    # 跟随写工具是否装配，而非 WRITE_HTTP 发布门禁。
+                    # 有 rubric 仍 stream；偶发修订可能把初稿与终稿拼在一起。
                     rubric = load_rubric(
                         write_enabled=settings.LAB_AGENT_WRITE_ENABLED
                     )
@@ -272,14 +256,13 @@ async def _turn_response(
                         trace=trace,
                         rubric=rubric,
                         today=ctx.today,
-                        # 路由层已经查过一次；适配器恢复时优先用这份，避免再读一遍。
+                        # 路由已查过；适配器恢复时优先用这份，避免再读。
                         pending=pending,
                     ):
                         yield _sse_line(event)
 
-                # 同一条会话串行：聊天和恢复都占这把锁，整轮流结束才放。
+                # 同会话串行：聊天与恢复共用锁，整轮流结束再放。
                 if checkpoint_key:
-                    # 已经有 checkpoint_key 时，跑 _run() 前先占会话锁，整轮 SSE 结束才放。
                     async with thread_turn(
                         checkpoint_key,
                         timeout=settings.LAB_AGENT_THREAD_LOCK_TIMEOUT_SECONDS,
@@ -287,11 +270,12 @@ async def _turn_response(
                         async for frame in _run():
                             yield frame
                 else:
-                    # 没开 checkpointer 时没有内部 key，也不需要按 thread 串行。
+                    # 未开 checkpointer 时无内部 key，也不按 thread 串行。
                     async for frame in _run():
                         yield frame
+
             except ThreadBusy:
-                # 上一次还没推完，这次不排队挂住 HTTP。
+                # 上轮未结束；不排队挂住 HTTP。
                 trace.finish("error", "THREAD_BUSY", "THREAD_BUSY")
                 yield _sse_line({"type": "error", "error_code": "THREAD_BUSY"})
             except AgentUnavailable as exc:
@@ -319,10 +303,10 @@ async def _turn_response(
                 await _flush_trace_safely(trace, request_id)
                 yield _sse_line({"type": "error", "error_code": "AGENT_RUNTIME_ERROR"})
             finally:
-                # 兜底：正常路径评分回调已经写进 trace；这里覆盖「有 events 但没走回调」。
+                # 兜底覆盖「有 events 但未走评分回调」的情况。
                 trace.mark_rubric(recorder.events)
                 await _flush_trace_safely(trace, request_id)
-                # 不打 summary / reject 正文 / checkpoint_key，避免把确认内容写进访问日志。
+                # 不打 summary / 拒绝附言 / checkpoint_key，避免确认内容进访问日志。
                 logger.info(
                     "ai chat done user=%s request=%s outcome=%s turn=%s interrupted=%s",
                     current_user.id,
@@ -350,12 +334,12 @@ async def chat_stream(
     """
     current_user, token = auth
     _reject_non_student(current_user)
-    # 开了写装配却没开 HTTP：只读聊天也不放行，避免图能停、页面却看不懂 interrupt。
+    # 写装配已开但 HTTP 未开：只读聊天也不放行，避免图能停而页面无法处理 interrupt。
     if settings.LAB_AGENT_WRITE_ENABLED and not settings.LAB_AGENT_WRITE_HTTP_ENABLED:
         return _error_response("WRITE_CHANNEL_NOT_READY")
     if not settings.LAB_AGENT_ENABLED:
         return _placeholder_response()
-    # L3.5：写通道全开时，旧页面不能进写路径（不认识 interrupt，也不能批准/拒绝）
+    # 写通道全开时拒绝旧前端（不识别 interrupt，也无法批准/拒绝）。
     if _write_http_ready() and data.client != "l3":
         return _error_response(
             "CLIENT_UPGRADE_REQUIRED",
@@ -363,11 +347,11 @@ async def chat_stream(
         )
 
     return await _turn_response(
-        current_user=current_user,  # JWT 用户；拼 LabContext / checkpoint key
-        token=token,  # 原 JWT；Agent 缓存指纹 + 工具调业务 API
-        messages=data.messages,  # 本轮对话；ChatRequest 已保证非空且末条为 user
-        thread_id=data.thread_id or uuid4().hex,  # 公开会话号；没带则服务端签发，前端须存住跨轮用
-        resume=None,  # stream 不做恢复；批准/拒绝只走 /resume
+        current_user=current_user,
+        token=token,
+        messages=data.messages,
+        thread_id=data.thread_id or uuid4().hex,
+        resume=None,
     )
 
 
@@ -392,7 +376,7 @@ async def chat_resume(
     return await _turn_response(
         current_user=current_user,
         token=token,
-        messages=[],  # 不用把旧的历史对话再贴一遍，也不用再带一句新的用户话
+        messages=[],  # 恢复不重放历史；状态在 checkpoint
         thread_id=thread_id,
         resume=data,
     )

@@ -1,29 +1,18 @@
-"""把 LangGraph 的 __interrupt__ 收成 SSE 能用的确认帧，并把 approve/reject 译回 Command。
+"""把 LangGraph 的 __interrupt__ 收成 SSE 确认帧，并把 approve/reject 译回 Command。
 
-在整条链上的位置：
+链路：
 
-  values 流里的 __interrupt__ / saver.pending_writes
+  values / saver.pending_writes
         ↓
   normalize_interrupts / load_pending_interrupt   ← 本文件
         ↓
   SSE interrupt 帧  或  Command(resume=...)
 
-谁在用：
-- stream_adapter：流里认出暂停 → to_frame()；恢复时 to_langgraph_resume()
-- ai.py /state 与预检：load_pending_interrupt() 读「还有没有待确认」
-
 约定：
-- 协议只允许 approve / reject。edit 能出现在请求模型里，这里不翻译成会立刻执行的恢复。
-- 前端帧不带 interrupt_id、原始 args、框架 description；只留类型、摘要、允许的决定。
-- 摘要优先用模型已经写好的核对文案；没有再按工具参数拼；再不济给一句通用确认。
-- 不把 JWT / Bearer / 控制字符带出接口。
-
-
-load_pending_interrupt / parse_checkpoint_ts / 过期判断：直接读存档里的 pending interrupt（/state、预检）
-interrupt_items_from_chunk / fresh_interrupts / normalize_interrupts：流式 values 里的 __interrupt__（这一轮 astream 刚停住时）
-to_langgraph_resume：把前端的 approve/reject 译成 Command，让图从断点继续
-synthesize_summary / clean_summary / to_frame：把中断收成前端能看的确认信息
-write_fallback_text：批准之后写工具有结果、模型没说话时的兜底文案（沾恢复结果，不完全是读 checkpoint）
+- 对外协议仅 approve / reject；edit 即使出现在请求模型也不译成可立即执行的恢复
+- 前端帧不带 interrupt_id、原始 args、框架 description
+- 摘要优先用模型核对文案，其次按工具参数拼接，否则通用确认句
+- 不把 JWT / Bearer / 控制字符带出接口
 """
 
 from __future__ import annotations
@@ -120,6 +109,7 @@ def flatten_interrupt_value(value: Any) -> list[Any]:
     values 流里的 __interrupt__ 和 saver.pending_writes 里的值形状不完全一样，
     先摊平再交给 normalize，避免漏掉内层 Interrupt。
     """
+
     if value is None:
         return []
     if isinstance(value, (tuple, list)) and value and not isinstance(value[0], (str, int)):
@@ -131,7 +121,7 @@ def flatten_interrupt_value(value: Any) -> list[Any]:
 
 
 def interrupt_items_from_chunk(chunk: dict) -> list[Any]:
-    """从 values chunk 里抽出 __interrupt__ 条目。没有就空列表。"""
+    """判断有没有interrupt的标志内容：从 values chunk 里抽出 __interrupt__ 条目。没有就空列表。"""
     raw = chunk.get("__interrupt__")
     if raw is None:
         return []

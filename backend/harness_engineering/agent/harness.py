@@ -1,7 +1,7 @@
-"""L0.3 最小中间件：phase 状态 + 角色守卫。
+"""最小中间件：phase 状态 + 角色守卫。
 
-挂在 create_deep_agent(..., middleware=[...]) 上，在 Agent 跑的前后钩子里做事。
-L0.3 不接 rubric / HITL；SSE 读 phase 是 L0.4 的事。
+挂在 create_deep_agent(..., middleware=[...]) 上，在 Agent 跑的前后钩子里更新状态。
+不负责 rubric / HITL；SSE 侧另行读取 phase。
 """
 
 from __future__ import annotations
@@ -25,14 +25,13 @@ class LabPhaseState(AgentState):
 
 class LabPhaseMiddleware(AgentMiddleware):
 
-    """给运行状态打阶段标签，方便后续 SSE 展示「规划中 / 执行中 / 出结果」。
+    """给运行状态打阶段标签，供 SSE 展示「规划中 / 执行中 / 出结果」。
 
     - before_agent → planning
     - after_model 且模型要调工具 → executing
     - after_agent → result
 
-    「用了 LangChain 中间件」≠「return 给大模型」。
-    ==「在固定时机跑你的函数，return 的 dict 默认 merge 进 state」。
+    中间件在固定时机执行；返回的 dict 默认 merge 进 state，并非直接回给模型。
     """
 
     state_schema = LabPhaseState

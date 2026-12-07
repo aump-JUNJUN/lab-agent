@@ -91,7 +91,7 @@
         </div>
       </div>
 
-      <!-- L3.4：有卡先画卡；/state 中画骨架；降级态可重连 -->
+      <!-- 有卡先画卡；/state 中画骨架；降级态可重连 -->
       <ConfirmCard
         v-if="chat.card"
         :card="chat.card"

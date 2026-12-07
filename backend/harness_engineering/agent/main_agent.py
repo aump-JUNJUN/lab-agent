@@ -1,4 +1,7 @@
-"""create_main_agent：主 Agent + lab-analyst / personal-analyst 装配。"""
+"""create_main_agent：装配主 Agent 与只读/写端子 Agent。
+
+写开关打开时额外挂 reservation-clerk（HITL）；工具集与 interrupt_on 校验失败则 fail-closed。
+"""
 
 from __future__ import annotations
 
