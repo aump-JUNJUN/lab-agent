@@ -24,7 +24,7 @@ def _request(path="/api/reservation", method="POST"):
     )
 
 
-def test_scan_summary(caplog, monkeypatch):
+def test_scan_summary(caplog, monkeypatch, db):
     monkeypatch.setattr(reservation_service, "expire_pending_reservations", lambda: 2)
     monkeypatch.setattr(
         reservation_service, "auto_close_overdue_reservations", lambda: 1
