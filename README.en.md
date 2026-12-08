@@ -252,6 +252,12 @@ Integration tests require `TEST_DATABASE_URL`, and the database name must be exa
 
 ---
 
+## Origin & Acknowledgements
+
+The original foundation of this project is a course project by "青戈AI小栈" ([course link](https://ai.codenice.cn/free/ai-smart-lab-booking)). We thank the original author for their work. Copyright of the original code belongs to the original author, and its scope of use is governed by the original project's terms. On top of that foundation we rebuilt the business layer and added the Agent stack (LangGraph wiring, MCP tool gateway, HITL confirmation, session checkpointing and evaluation). The business rules, pages and Agent implementation in this repository are the result of that rebuild and subsequent additions.
+
+---
+
 ## License
 
 This project is released under the [MIT License](./LICENSE).

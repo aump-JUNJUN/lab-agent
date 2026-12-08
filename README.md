@@ -251,6 +251,12 @@ npm test
 
 ---
 
+## 来源与致谢
+
+本项目的原始底座来自「青戈」（[课程链接](https://ai.codenice.cn/free/ai-smart-lab-booking)），在此致谢。原始代码版权归原作者所有，使用范围以原项目约定为准；我们在该底座上对业务层做了整体重构，并新增了 Agent 对话链路（LangGraph 装配、MCP 工具网关、HITL 确认、会话存档与评测）。当前仓库中的业务规则、页面与 Agent 实现均在此基础上重新设计与实现。
+
+---
+
 ## License
 
 本项目采用 [MIT License](./LICENSE)。
