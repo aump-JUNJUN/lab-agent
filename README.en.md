@@ -2,9 +2,7 @@
 
 [中文](./README.md) | **English**
 
-<!-- CI badge: after pushing to GitHub, uncomment and replace OWNER/REPO
-[![backend-tests](https://github.com/OWNER/REPO/actions/workflows/backend-tests.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/backend-tests.yml)
--->
+[![ci](https://github.com/aump-JUNJUN/lab-agent/actions/workflows/backend-tests.yml/badge.svg)](https://github.com/aump-JUNJUN/lab-agent/actions/workflows/backend-tests.yml)
 
 A **lab reservation management system** for universities and research teams, with an optional **Agent chat assistant**: students query rules and availability in natural language and initiate reservation-related actions; write operations require human confirmation (HITL) before they hit the database.
 

@@ -2,9 +2,7 @@
 
 **中文** | [English](./README.en.md)
 
-<!-- CI 徽章：推送到 GitHub 后取消注释，把 OWNER/REPO 换成实际仓库
-[![backend-tests](https://github.com/OWNER/REPO/actions/workflows/backend-tests.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/backend-tests.yml)
--->
+[![ci](https://github.com/aump-JUNJUN/lab-agent/actions/workflows/backend-tests.yml/badge.svg)](https://github.com/aump-JUNJUN/lab-agent/actions/workflows/backend-tests.yml)
 
 面向高校 / 科研场景的**实验室预约管理系统**，并内置可开关的 **Agent 对话助手**：学生用自然语言查询规则与空档、发起预约相关操作；写操作在真正落库前需人工确认（HITL）。
 
